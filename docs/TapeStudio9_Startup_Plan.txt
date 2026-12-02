@@ -1,0 +1,238 @@
+TAPESTUDIO9: STARTUP PLAN
+=========================
+(Updated after version 0.0.8. Plan changes only: no code was written for this update.)
+
+A minimal, DAW-less multitrack recorder and editor for the TASCAM Model 12.
+
+PRODUCT IN ONE LINE
+-------------------
+A deliberately small multitrack recorder and editor for the TASCAM Model 12.
+It is free, open source and runs on Linux, macOS and Windows.
+
+SUPPORTED DEVICE
+----------------
+The Model 12 only. The author does not own other models and cannot test them,
+so there is no support, profile or setup work for them. (The first skeleton had
+multi-model profiles; that code is removed in step 0.0.11.)
+
+
+DESIGN DECISIONS SO FAR
+-----------------------
+- Tracks match the mixer's channel format (9 tracks):
+    Tracks 1-6      mono (USB in 1-6, USB out 1-6)
+    Tracks 7/8      stereo linked pair (USB in 7/8, USB out 7/8)
+    Tracks 9/10     stereo linked pair (USB in 9/10, USB out 9/10)
+    Main 11/12      stereo (USB in 11/12, NO USB out)
+  The Main track records only when it is armed. It has no USB output, so it can
+  never be played back to the mixer. Its role is mix capture and export.
+  A stereo track is one stereo (2-channel, 24-bit) WAV and one clip; its two
+  channels are never edited separately.
+- Audio: The device sets the sample rate (44.1 or 48 kHz, default 48 kHz /
+  24-bit), with the mixer in its default multi-channel USB mode (12 in / 10 out).
+- Routing: The mixer owns it. The user sets each channel to LIVE or PC, and
+  the USB send point stays at PRE COMP.
+- Transport: two modes.
+    Sync: Model 12 - the unit owns the timeline over USB MIDI (MIDI 1) and
+    the app follows it. The playhead is locked and cannot be moved with the
+    mouse.
+    No sync - the app uses its own transport and the playhead moves with the
+    mouse (ruler click/drag, << >> shuttle at 2x, Space = play/pause). This is
+    the mode in use today. DAW control mode (MCU/HUI) is not used.
+- Tempo: one project BPM and time signature, edited by double-clicking in the
+  footer (not built yet). They drive the ruler and the snap grid.
+- Channel strip per track, playback only:
+    Tape Saturation -> Gain -> Gate/Expander -> Compressor -> EQ -> Soft Clip Limiter
+  - The first five modules each have a bypass. The strip has one "Bypass all".
+  - It processes MONO on tracks 1-6 and STEREO on tracks 7/8 and 9/10 (and the
+    Main track if it is ever processed, see open items). A stereo track has ONE
+    strip, stereo-linked: the gate and compressor share one detector and one
+    gain reduction for both channels, so the stereo image does not shift.
+  - Soft Clip Limiter: always the last module, always on, no bypass of its own.
+    It is bypassed only by the strip's "Bypass all" (and the global bypass).
+    Ceiling is fixed at -1 dBFS. A "Clip" LED lights when the signal reaches
+    the ceiling and goes out 2 seconds after the last time it did.
+- Recording: Dry and untouched. Processing applies on playback only.
+- Project: A folder of WAV files (mono and stereo) plus a JSON edit list
+  (non-destructive, with undo/redo). Deleting a clip only removes it from the
+  project, never the WAV file. A "Clean Unused Files" menu option (milestone 8)
+  will delete the files that no clip uses.
+- Interface: vertical scrolling for the track area, horizontal scroll bar,
+  tracks and takes lanes expandable to 2x height, and a channel strip panel
+  resizable within min/max widths. Clips are edited with the mouse (select,
+  move horizontally, trim edges, split, delete) with a snap setting.
+  Clips stay on their own track while dragging; to put a clip on another
+  track, copy it and paste it there (Ctrl+C, then Ctrl+V at the playhead).
+- Limits by design: No plugins, no automation, no tempo map, and a capped
+  number of takes per track.
+
+
+FEATURES
+--------
+In v1:
+- Mix capture on the Main track (11/12) during playback.
+- Setup check: a pulse test per track that spots silent tracks or the wrong
+  USB audio mode (fewer than 12 channels).
+- Loop recording into takes, with pre-roll for punches.
+- Clip fades and automatic crossfades where clips overlap and at comp edits.
+- Autosave and snapshots.
+- Record safety: disk/time-remaining meters, clip indicators, record-safe
+  lock per track.
+- Export: stereo mix, and per-track stems with or without strip processing.
+- Bypass all strips.
+- Clip editing: select, move, trim, split, delete, copy, paste at the playhead
+  (also onto another track), duplicate, with undo/redo and snap.
+
+Later (v1.x):
+- Strip presets and copy settings (mono and stereo presets must be compatible
+  in both directions); named markers; take rating/renaming and flatten comp;
+  repeat clip x N; project notes; WAV drag-and-drop import.
+
+Not planned (to protect the limits):
+- Plugin hosting, automation, pitch/time-stretch, MIDI tracks, a full mixer
+  view with faders, and click/count-in (the mixer handles those).
+- Support for other TASCAM models.
+
+
+STACK
+-----
+JUCE/C++ (AGPL) with CMake, split into modules: engine, dsp, transport,
+project and ui. Check the ASIO SDK terms for an open-source Windows build.
+
+
+STATUS (version 0.0.8)
+----------------------
+Working and tested on a real Model 12: crash-safe multitrack recording with a
+live clip and waveform, playback of clips to the USB outputs, mute/solo, clips
+with waveforms, horizontal and vertical scrolling with playhead follow, ruler
+click to locate, hold-to-shuttle << >> at 2x, Space play/pause, snap, clip
+select/move/trim/split/delete, undo/redo.
+Everything is still 22-mono-track code underneath (see milestone 3b).
+
+
+MILESTONES
+----------
+1. Audio engine. DONE: multichannel capture to disk (crash-safe, live
+   waveform), playback. MOVED to 1b: USB channel enumeration, record safety,
+   setup check, automatic latency compensation.
+
+1b. Setup check, latency and device setup (needs the Model 12). Audio device
+   selection in a Settings dialog (the app opens the default device today),
+   USB channel enumeration on all three OSes, channel-count check ("USB audio
+   mode wrong"), pulse test per track, latency measured through the Main
+   channels 11/12, record safety (disk/time meters, clip indicators,
+   record-safe lock). Runs after 3b, because the pulse test and the latency
+   measurement use the Main stereo capture path built there.
+
+2. Internal transport. DONE: on-screen transport, ruler click and drag
+   locate, << >> shuttle at 2x (hold), Space play/pause.
+
+3. Timeline and clips. DONE: lanes with vertical scroll and expandable heights,
+   horizontal scroll with playhead follow, waveform cache, clip drawing, live
+   recording clip, snap grid, move, trim, split, delete, undo/redo.
+   NEXT (in this order):
+   - 0.0.9  Copy, paste and duplicate (see "NEXT STEPS").
+   - 0.0.10 Clip fades and automatic crossfades at overlaps.
+   - Later in 3: horizontal zoom, BPM/time-signature editing in the footer.
+
+3b. Track layout for the Model 12 only (NEW). Rebuilds the track model on the
+   mixer's channel format (6 mono, 2 stereo pairs, Main stereo) and removes
+   the old multi-model code. Done before takes and comping, because take stacks,
+   comp lanes and export are built on tracks and clips and would otherwise be
+   reworked. Two steps:
+   - 0.0.11 Data model and capture: single Model 12 layout, 9 tracks,
+     stereo clips and stereo WAV files, Main track, multi-model code removed.
+   - 0.0.12 Playback and drawing: stereo playback to the USB output pairs,
+     Main never played, stereo waveforms, stereo path through the strip.
+
+4. Takes and comping. Take stacks, a comp lane, range-select comping,
+   loop recording into takes with pre-roll, punch in/out marks, automatic
+   crossfades at comp edits (uses the crossfade code from 0.0.10).
+
+5. Channel strip DSP. Six modules: Tape Saturation, Gain, Gate/Expander,
+   Compressor, EQ and the Soft Clip Limiter, each built for mono AND stereo
+   (stereo-linked detectors). The limiter module has its Clip LED
+   (reset after 2 s) shown in the strip panel for the selected track.
+   Oversampling on the saturation and the limiter; any latency a module adds
+   must be compensated by the playback engine (it reads ahead by that amount).
+   CPU test at the real track count (6 mono + 2 stereo = 10 DSP channels).
+
+6. MIDI transport spike. Log the exact messages on MIDI 1 for each Model
+   12 button and the jog dial. Find out whether position (MTC or SPP)
+   arrives and whether it runs with no song loaded. Check how REAPER locks
+   to it.
+
+7. Model 12 sync follower. Chase and lock to the unit, with a freewheel
+   mode if messages drop out; while synced, the playhead is locked and
+   record start/stop and locates follow the unit.
+
+8. Projects and export. Project folder and JSON edit list (clips, strips,
+   tempo, undo history is not saved), autosave, snapshots, stereo mix and stem
+   export (with or without strip processing, including the limiter), and the
+   "Clean Unused Files" menu option.
+
+9. Main track (11/12). The role is decided (record-only stereo mix capture,
+   no playback). What is left: mix capture while other tracks play back
+   (the recorded Main audio arrives one round-trip late, so it is shifted by the
+   latency measured in 1b) and the export of the mix.
+
+10. Release prep. CI builds for the three OSes and a short guide covering
+    the LIVE/PC switches, the send point and the USB audio mode. Then a
+    beta for your channel's audience.
+
+11. v1.x. Presets, markers, take tools, repeat clip, notes, drag-and-drop
+    import.
+
+
+NEXT STEPS (the next sessions, in order)
+----------------------------------------
+0.0.9  Copy, paste, duplicate
+  - Ctrl+C copies the selected clip.
+  - Ctrl+V pastes it at the playhead on the SELECTED track (the track last
+    clicked), so a clip can be copied or moved onto another track (paste, then
+    delete the original). The pasted clip becomes the selected clip.
+  - Ctrl+D duplicates the selected clip directly after its end on the same
+    track and selects the copy.
+  - All three are undoable and disabled while recording.
+  - A clip records its channel count from now on (1 today), so paste can refuse a
+    mono clip on a stereo track (and the other way round) once 3b lands.
+0.0.10 Clip fades and crossfades
+  - Fade in/out handles on each clip, applied when the reader thread renders the
+    clip (the audio callback is not touched). Where two clips overlap on one
+    track the later clip crossfades in over the crossfade length (placeholder
+    10 ms).
+0.0.11 and 0.0.12  Track layout (milestone 3b), as described above.
+Then 1b (setup check and latency), 4 (takes), 5 (strip DSP), and so on.
+
+
+MAIN RISKS
+----------
+- Position accuracy: MTC updates at quarter-frame resolution, so the app
+  has to interpolate between updates.
+- Windows ASIO and driver behaviour.
+- Linux audio-stack variation (PipeWire, JACK, ALSA).
+- Firmware differences between Model 12 units.
+- Stereo capture: the two channels of a pair must stay sample-aligned (they are
+  written as one unit; a FIFO overrun drops both channels together).
+- Round-trip latency: the Main track records the app's own playback one
+  latency later and needs the compensation from 1b.
+- Strip latency (oversampling in the saturation and limiter) must be
+  compensated, or playback drifts against the hardware.
+
+
+OPEN ITEMS
+----------
+- The MIDI 1 / MIDI 2 confirmation and the transport/timeline test details
+  (milestone 6).
+- Main track: always present, or switchable on/off in Settings? Does the
+  strip apply to it (it has no playback; it would only matter for export)?
+- Confirm on the unit that USB channels 7/8 and 9/10 arrive as left/right in
+  that order, and that Main is USB 11/12 left/right.
+- Soft Clip Limiter: curve and knee (below the ceiling the signal should pass
+  untouched), oversampling amount. The "Clip" LED stays lit 2 s after the last
+  sample over the ceiling.
+- Is "crop" needed as a separate tool, now that clips can be trimmed?
+- Whether the on-screen transport buttons mirror the unit while synced.
+- License choice (AGPLv3-compatible) and the license file.
+- Trademark, domain, GitHub and package-name check for "TapeStudio9".
+- Placeholders to confirm: take cap of 8, pre-roll 2 s, crossfade 10 ms,
+  follow-playhead modes, default zoom, interface scale.

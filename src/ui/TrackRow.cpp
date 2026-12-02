@@ -1,0 +1,943 @@
+#include "ui/TrackRow.h"
+#include "project/ClipEdit.h"
+#include "project/ClipFade.h"
+#include "project/ViewMath.h"
+#include "engine/CaptureEngine.h"
+#include "engine/PlaybackEngine.h"
+#include "ui/Colours.h"
+#include "ui/WaveformCache.h"
+#include <cstdlib>
+
+namespace ts9
+{
+TrackRow::TrackRow (Project& p, const ViewSettings& v, int activeIndex)
+    : project (p), view (v), index (activeIndex)
+{
+    nameLabel.setText (track().name, juce::dontSendNotification);
+    nameLabel.setColour (juce::Label::textColourId, colours::text);
+    nameLabel.setEditable (false, true);
+    nameLabel.onTextChange = [this] { track().name = nameLabel.getText(); };
+    addAndMakeVisible (nameLabel);
+    nameLabel.addMouseListener (this, false);   // a click on the name selects the track too
+
+    auto setupToggle = [this] (juce::TextButton& b, juce::Colour onColour, bool& flag)
+    {
+        b.setClickingTogglesState (true);
+        b.setToggleState (flag, juce::dontSendNotification);
+        b.setColour (juce::TextButton::buttonOnColourId, onColour);
+        b.onClick = [&b, &flag] { flag = b.getToggleState(); };
+        addAndMakeVisible (b);
+    };
+
+    setupToggle (recButton,  colours::record, track().recordArmed);
+    setupToggle (muteButton, colours::mute,   track().muted);
+    setupToggle (soloButton, colours::solo,   track().soloed);
+
+    meter.setNumChannels (track().numChannels);
+    meter.onClipClicked = [this]
+    {
+        for (int c = 0; c < track().numChannels; ++c)
+        {
+            if (view.capture != nullptr)
+                view.capture->clearMeterClip (track().firstUsbIn + c);
+
+            if (view.playback != nullptr)
+                view.playback->clearOutputClip (index, c);
+        }
+    };
+    addAndMakeVisible (meter);
+    meter.setVisible (view.showMeters);
+
+    takesButton.setClickingTogglesState (true);
+    takesButton.setColour (juce::TextButton::buttonOnColourId, colours::accent.darker (0.4f));
+    takesButton.onClick = [this]
+    {
+        track().takesExpanded = takesButton.getToggleState();
+        rebuildTakeButtons();   // the Use / Delete buttons are shown exactly while the take lanes are
+
+        if (onHeightChanged != nullptr)
+            onHeightChanged();
+
+        repaint();
+    };
+    addAndMakeVisible (takesButton);
+
+    expandButton.setButtonText (track().heightMultiplier == 2 ? "-" : "+");
+    expandButton.onClick = [this]
+    {
+        track().heightMultiplier = track().heightMultiplier == 2 ? 1 : 2;
+        expandButton.setButtonText (track().heightMultiplier == 2 ? "-" : "+");
+        if (onHeightChanged != nullptr)
+            onHeightChanged();
+    };
+    addAndMakeVisible (expandButton);
+
+    refreshTakes();
+    updateButtonStates();
+}
+
+void TrackRow::updateButtonStates()
+{
+    const bool recordingThisTrack = view.capture != nullptr && view.capture->isChannelActive (track().firstUsbIn);
+
+    // Does the track play back to the mixer? Main only when it has a USB pair; another track not when Main took its pair.
+    const bool hasPlayback = track().isMain ? view.mainOutputChannel >= 0
+                                            : track().firstUsbOut != view.mainOutputChannel;
+
+    const bool usable = track().available;   // the audio device has the track's USB channels
+
+    recButton.setToggleState (track().recordArmed, juce::dontSendNotification);
+    recButton.setEnabled (usable && ! recordingThisTrack);
+    muteButton.setEnabled (usable && ! recordingThisTrack && hasPlayback);
+    soloButton.setEnabled (usable && ! recordingThisTrack && hasPlayback);
+    nameLabel.setAlpha (usable ? 1.0f : 0.5f);
+    repaint();
+}
+
+/** The meter follows the track's route: on Idle and Rec it shows the input level (what the mixer sends in: set the
+    gain on the mixer), on Play the level after the channel strip (what goes back to the mixer: set the strip gain). */
+void TrackRow::updateMeter()
+{
+    if (! view.showMeters)
+        return;
+
+    const int channels = track().numChannels;
+    const bool showInput = view.playback == nullptr || view.playback->getRoute (index) != PlaybackEngine::Route::play;
+    bool clipped = false;
+
+    for (int c = 0; c < channels; ++c)
+    {
+        // Both are read every time, so the one that is not shown does not pile up a stale peak.
+        const float input = view.capture != nullptr ? view.capture->pollMeter (track().firstUsbIn + c) : 0.0f;
+        const float output = view.playback != nullptr ? view.playback->pollOutputMeter (index, c) : 0.0f;
+
+        heldLevel[c] = juce::jmax (showInput ? input : output, heldLevel[c] * 0.85f);
+
+        clipped = clipped || (showInput ? (view.capture != nullptr && view.capture->isMeterClipped (track().firstUsbIn + c))
+                                    : (view.playback != nullptr && view.playback->isOutputClipped (index, c)));
+    }
+
+    meter.setLevels (heldLevel[0], channels > 1 ? heldLevel[1] : heldLevel[0], clipped, view.showClipIndicators);
+}
+
+void TrackRow::applyMeterOptions()
+{
+    meter.setVisible (view.showMeters);
+    resized();
+}
+
+void TrackRow::setSelected (bool shouldBeSelected)
+{
+    selected = shouldBeSelected;
+    repaint();
+}
+
+int TrackRow::getRowHeight() const
+{
+    const auto& t = project.getTrack (index);
+    return baseHeight * t.heightMultiplier + (t.takesExpanded ? (int) t.takes.size() * takeLaneHeight : 0);
+}
+
+int TrackRow::mainLaneHeight() const
+{
+    return baseHeight * project.getTrack (index).heightMultiplier;
+}
+
+int TrackRow::takeLaneAt (int y) const
+{
+    const auto& t = project.getTrack (index);
+
+    if (! t.takesExpanded || y < mainLaneHeight())
+        return -1;
+
+    const int lane = (y - mainLaneHeight()) / takeLaneHeight;
+    return lane < (int) t.takes.size() ? lane : -1;
+}
+
+juce::int64 TrackRow::samplesAtX (int x) const
+{
+    const double seconds = (view.scrollPixels + (double) (x - headerWidth)) / view.pixelsPerSecond;
+    return (juce::int64) std::llround (juce::jmax (0.0, seconds) * view.sampleRate);
+}
+
+void TrackRow::refreshTakes()
+{
+    auto& t = track();
+    const int count = (int) t.takes.size();
+
+    if (count == 0)
+        t.takesExpanded = false;
+
+    takesButton.setButtonText (count > 0 ? "Takes " + juce::String (count) : juce::String ("Takes"));
+    takesButton.setEnabled (count > 0);
+    takesButton.setToggleState (t.takesExpanded, juce::dontSendNotification);
+    rebuildTakeButtons();
+    repaint();
+}
+
+/** One "Use Take" and one "Delete Take" button for every take lane. The actions run a moment later (not inside
+    the button's own click), because deleting a take rebuilds these buttons. */
+void TrackRow::rebuildTakeButtons()
+{
+    const size_t count = track().takes.size();
+
+    if (useTakeButtons.size() != count)
+    {
+        useTakeButtons.clear();
+        deleteTakeButtons.clear();
+
+        for (size_t i = 0; i < count; ++i)
+        {
+            auto use = std::make_unique<juce::TextButton> ("Use Take");
+            auto del = std::make_unique<juce::TextButton> ("Delete Take");
+            use->setWantsKeyboardFocus (false);
+            del->setWantsKeyboardFocus (false);
+
+            use->onClick = [safe = juce::Component::SafePointer<TrackRow> (this), i]
+            {
+                juce::MessageManager::callAsync ([safe, i] { if (safe != nullptr) safe->useTake ((int) i); });
+            };
+            del->onClick = [safe = juce::Component::SafePointer<TrackRow> (this), i]
+            {
+                juce::MessageManager::callAsync ([safe, i] { if (safe != nullptr) safe->deleteTake ((int) i); });
+            };
+
+            addAndMakeVisible (*use);
+            addAndMakeVisible (*del);
+            useTakeButtons.push_back (std::move (use));
+            deleteTakeButtons.push_back (std::move (del));
+        }
+    }
+
+    const bool show = track().takesExpanded;
+
+    for (size_t i = 0; i < useTakeButtons.size(); ++i)
+    {
+        useTakeButtons[i]->setVisible (show);
+        deleteTakeButtons[i]->setVisible (show);
+    }
+
+    resized();
+}
+
+void TrackRow::paint (juce::Graphics& g)
+{
+    auto b = getLocalBounds();
+    auto header = b.removeFromLeft (headerWidth);
+
+    g.setColour (selected ? colours::headerSelected : colours::headerBg);
+    g.fillRect (header);
+    g.setColour (colours::border);
+    g.drawVerticalLine (header.getRight() - 1, 0.0f, (float) getHeight());
+
+    g.setColour (selected ? colours::laneSelected : colours::lane);
+    g.fillRect (b);
+
+    // Beat lines (only when zoomed in far enough to be useful), then bar lines. Zoomed out, only every 2nd, 4th ... bar.
+    const double secondsPerBar = project.tempo.secondsPerBar();
+    const double secondsPerBeat = project.tempo.secondsPerBeat();
+
+    if (secondsPerBeat * view.pixelsPerSecond >= 28.0)
+    {
+        g.setColour (colours::grid.withAlpha (0.4f));
+        const int firstBeat = juce::jmax (0, (int) std::floor ((view.scrollPixels / view.pixelsPerSecond) / secondsPerBeat));
+        for (double s = firstBeat * secondsPerBeat;; s += secondsPerBeat)
+        {
+            const int x = b.getX() + view.xForSeconds (s);
+            if (x >= b.getRight())
+                break;
+            if (x >= b.getX())
+                g.drawVerticalLine (x, (float) b.getY(), (float) b.getBottom());
+        }
+    }
+
+    g.setColour (colours::grid);
+    const int step = viewmath::barStep (secondsPerBar, view.pixelsPerSecond);
+    int firstBar = juce::jmax (0, (int) std::floor ((view.scrollPixels / view.pixelsPerSecond) / secondsPerBar));
+    firstBar -= firstBar % step;
+    for (double s = firstBar * secondsPerBar;; s += step * secondsPerBar)
+    {
+        const int x = b.getX() + view.xForSeconds (s);
+        if (x >= b.getRight())
+            break;
+        if (x >= b.getX())
+            g.drawVerticalLine (x, (float) b.getY(), (float) b.getBottom());
+    }
+
+    auto mainLane = b.removeFromTop (mainLaneHeight());
+    paintClips (g, mainLane);
+
+    if (track().takesExpanded)
+        paintTakeLanes (g, b, header.withTrimmedTop (mainLane.getHeight()));
+
+    if (! track().available)
+    {
+        const int first = track().firstUsbIn + 1;
+        const auto channels = track().numChannels == 2 ? juce::String (first) + "/" + juce::String (first + 1) : juce::String (first);
+
+        g.setColour (juce::Colours::black.withAlpha (0.5f));
+        g.fillRect (getLocalBounds().withTrimmedLeft (headerWidth));
+        g.setColour (colours::mutedText);
+        g.setFont (13.0f);
+        g.drawText ("Off: the audio device has no USB channel " + channels, getLocalBounds().withTrimmedLeft (headerWidth).reduced (12, 0),
+                    juce::Justification::centredLeft);
+    }
+
+    g.setColour (colours::grid);
+    g.drawHorizontalLine (getHeight() - 1, 0.0f, (float) getWidth());
+}
+
+void TrackRow::paintClips (juce::Graphics& g, juce::Rectangle<int> lane)
+{
+    const auto visible = g.getClipBounds().getIntersection (lane);
+
+    if (visible.isEmpty() || view.sampleRate <= 0.0)
+        return;
+
+    juce::Graphics::ScopedSaveState state (g);
+    g.reduceClipRegion (lane);
+
+    const auto& clips = track().clips;
+
+    for (size_t ci = 0; ci < clips.size(); ++ci)
+    {
+        const auto& clip = clips[ci];
+        const bool isSelected = view.selectedTrack == index && view.selectedClip == (int) ci;
+        const auto peaks = view.waveforms != nullptr ? view.waveforms->getPeaks (clip.file) : nullptr;
+
+        drawClip (g, clip, peaks.get(), isSelected, false, lane, visible);
+    }
+
+    // The take being recorded right now on this track grows behind the playhead.
+    if (view.capture != nullptr && view.capture->isChannelActive (track().firstUsbIn))
+    {
+        const auto startSample = view.capture->getStartSample();
+
+        view.capture->readLivePeaks (track().firstUsbIn, [&] (const WaveformPeaks& peaks)
+        {
+            Clip live;
+            live.timelineStart = startSample;
+            live.length = peaks.numSamples;
+            live.sourceLength = peaks.numSamples;
+
+            drawClip (g, live, &peaks, false, true, lane, visible);
+        });
+    }
+}
+
+void TrackRow::paintTakeLanes (juce::Graphics& g, juce::Rectangle<int> lanes, juce::Rectangle<int> header)
+{
+    const auto& takes = track().takes;
+
+    if (view.sampleRate <= 0.0)
+        return;
+
+    for (size_t i = 0; i < takes.size(); ++i)
+    {
+        const auto& take = takes[i];
+        const int y = lanes.getY() + (int) i * takeLaneHeight;
+        const juce::Rectangle<int> laneRect (lanes.getX(), y, lanes.getWidth(), takeLaneHeight);
+
+        g.setColour (colours::background.withAlpha (0.55f));
+        g.fillRect (laneRect);
+        g.setColour (colours::grid);
+        g.drawHorizontalLine (laneRect.getBottom() - 1, (float) laneRect.getX(), (float) laneRect.getRight());
+
+        g.setColour (colours::mutedText);
+        g.setFont (juce::FontOptions (11.0f));
+        g.drawText (take.name, juce::Rectangle<int> (header.getX() + 10, y + 3, header.getWidth() - 20, 16),
+                    juce::Justification::centredLeft);
+
+        const auto visible = g.getClipBounds().getIntersection (laneRect);
+
+        if (! visible.isEmpty())
+        {
+            juce::Graphics::ScopedSaveState state (g);
+            g.reduceClipRegion (laneRect);
+
+            const auto peaks = view.waveforms != nullptr ? view.waveforms->getPeaks (take.clip.file) : nullptr;
+            drawClip (g, take.clip, peaks.get(), false, false, laneRect, visible, take.name);
+
+            // Where the comp lane uses this take (same file, same place in time): a bar along the top.
+            g.setColour (colours::accent);
+
+            for (const auto& c : track().clips)
+            {
+                if (c.file != take.clip.file
+                    || c.timelineStart - c.sourceOffset != take.clip.timelineStart - take.clip.sourceOffset)
+                    continue;
+
+                const auto from = juce::jmax (c.timelineStart, take.clip.timelineStart);
+                const auto to = juce::jmin (c.timelineEnd(), take.clip.timelineEnd());
+
+                if (to <= from)
+                    continue;
+
+                const int x0 = laneRect.getX() + view.xForSeconds ((double) from / view.sampleRate);
+                const int x1 = laneRect.getX() + view.xForSeconds ((double) to / view.sampleRate);
+                g.fillRect (x0, laneRect.getY() + 1, juce::jmax (1, x1 - x0), 3);
+            }
+
+            // The range being swiped.
+            if (swipeActive && swipeTake == (int) i)
+            {
+                const int x0 = laneRect.getX() + view.xForSeconds ((double) juce::jmin (swipeStart, swipeEnd) / view.sampleRate);
+                const int x1 = laneRect.getX() + view.xForSeconds ((double) juce::jmax (swipeStart, swipeEnd) / view.sampleRate);
+
+                g.setColour (colours::accent.withAlpha (0.25f));
+                g.fillRect (x0, laneRect.getY(), juce::jmax (1, x1 - x0), laneRect.getHeight());
+                g.setColour (colours::accent);
+                g.drawVerticalLine (x0, (float) laneRect.getY(), (float) laneRect.getBottom());
+                g.drawVerticalLine (x1, (float) laneRect.getY(), (float) laneRect.getBottom());
+            }
+        }
+    }
+}
+
+/** Min and max of one bucket for one of the lane's channels. A mono file on a stereo track shows the same
+    waveform twice (dual mono); a stereo file on a mono track shows the mix of its two channels. */
+static void bucketMinMax (const WaveformPeaks& peaks, int bucket, int laneChannel, int laneChannels, float& lo, float& hi)
+{
+    if (peaks.numChannels == laneChannels || peaks.numChannels == 1)
+    {
+        const int c = peaks.numChannels == 1 ? 0 : laneChannel;
+        lo = peaks.getMin (bucket, c);
+        hi = peaks.getMax (bucket, c);
+    }
+    else
+    {
+        lo = 0.5f * (peaks.getMin (bucket, 0) + peaks.getMin (bucket, 1));
+        hi = 0.5f * (peaks.getMax (bucket, 0) + peaks.getMax (bucket, 1));
+    }
+}
+
+void TrackRow::drawClip (juce::Graphics& g, const Clip& clip, const WaveformPeaks* peaks,
+                         bool isSelected, bool isRecording,
+                         juce::Rectangle<int> lane, juce::Rectangle<int> visible, const juce::String& labelText)
+{
+    const int x0 = lane.getX() + view.xForSeconds ((double) clip.timelineStart / view.sampleRate);
+    const int x1 = lane.getX() + view.xForSeconds ((double) clip.timelineEnd() / view.sampleRate);
+
+    if (x1 < visible.getX() || x0 > visible.getRight())
+        return;
+
+    const juce::Rectangle<int> r (x0, lane.getY() + 3, juce::jmax (2, x1 - x0), lane.getHeight() - 7);
+
+    g.setColour (isRecording ? colours::record.withAlpha (0.30f)
+                             : (isSelected ? colours::clipSelected : colours::clip));
+    g.fillRect (r);
+
+    // Waveform: one min/max line per pixel column.
+    if (peaks != nullptr && peaks->getNumPeaks() > 0)
+    {
+        const double samplesPerPixel = view.sampleRate / view.pixelsPerSecond;
+
+        // A mono track draws one waveform; a stereo track draws the left channel above the right one.
+        const int numCh = juce::jlimit (1, WaveformPeaks::maxChannels, track().numChannels);
+        const float area = (float) (r.getHeight() - 6);
+        const float half = area / (float) (2 * numCh);
+        float mids[WaveformPeaks::maxChannels];
+
+        for (int c = 0; c < numCh; ++c)
+            mids[c] = (float) r.getY() + 3.0f + half * (float) (2 * c + 1);
+        const int from = juce::jmax (r.getX() + 1, visible.getX());
+        const int to = juce::jmin (r.getRight() - 1, visible.getRight());
+        const int lastPeak = peaks->getNumPeaks() - 1;
+
+        g.setColour (colours::waveform);
+
+        for (int x = from; x < to; ++x)
+        {
+            const double a = (view.scrollPixels + (double) (x - lane.getX())) * samplesPerPixel;
+            const double sa = juce::jmax ((double) clip.sourceOffset, a - (double) clip.timelineStart + (double) clip.sourceOffset);
+            const double sb = juce::jmin ((double) (clip.sourceOffset + clip.length),
+                                          a + samplesPerPixel - (double) clip.timelineStart + (double) clip.sourceOffset);
+
+            if (sb <= sa)
+                continue;
+
+            const int p0 = (int) (sa / WaveformPeaks::samplesPerPeak);
+            if (p0 > lastPeak)
+                continue;   // not computed yet (the very end of a take that is still being recorded)
+
+            const int p1 = juce::jmin (lastPeak, (int) ((sb - 1.0) / WaveformPeaks::samplesPerPeak));
+
+            for (int c = 0; c < numCh; ++c)
+            {
+                float lo = 0.0f, hi = 0.0f;
+                bucketMinMax (*peaks, p0, c, numCh, lo, hi);
+
+                for (int p = p0 + 1; p <= p1; ++p)
+                {
+                    float l2 = 0.0f, h2 = 0.0f;
+                    bucketMinMax (*peaks, p, c, numCh, l2, h2);
+                    lo = juce::jmin (lo, l2);
+                    hi = juce::jmax (hi, h2);
+                }
+
+                const float waveTop = mids[c] - hi * half;
+                const float waveBottom = juce::jmax (waveTop + 1.0f, mids[c] - lo * half);
+                g.drawVerticalLine (x, waveTop, waveBottom);
+            }
+        }
+    }
+
+    // Fades: the shaded triangle is the part of the clip that is turned down.
+    const int fadeInPx = isRecording ? 0 : samplesToPixels (clip.fadeInSamples);
+    const int fadeOutPx = isRecording ? 0 : samplesToPixels (clip.fadeOutSamples);
+    const float top = (float) r.getY();
+    const float bottom = (float) r.getBottom();
+
+    if (fadeInPx > 0)
+    {
+        const float left = (float) r.getX();
+        juce::Path p;
+        p.startNewSubPath (left, bottom);
+        p.lineTo (left, top);
+        p.lineTo (left + (float) fadeInPx, top);
+        p.closeSubPath();
+        g.setColour (juce::Colours::black.withAlpha (0.35f));
+        g.fillPath (p);
+        g.setColour (colours::accent.withAlpha (0.8f));
+        g.drawLine (left, bottom, left + (float) fadeInPx, top, 1.0f);
+    }
+
+    if (fadeOutPx > 0)
+    {
+        const float right = (float) r.getRight();
+        juce::Path p;
+        p.startNewSubPath (right, bottom);
+        p.lineTo (right, top);
+        p.lineTo (right - (float) fadeOutPx, top);
+        p.closeSubPath();
+        g.setColour (juce::Colours::black.withAlpha (0.35f));
+        g.fillPath (p);
+        g.setColour (colours::accent.withAlpha (0.8f));
+        g.drawLine (right, bottom, right - (float) fadeOutPx, top, 1.0f);
+    }
+
+    g.setColour (isRecording ? colours::record
+                             : (isSelected ? colours::clipBorderSelected : colours::clipBorder));
+    g.drawRect (r, isSelected ? 2 : 1);
+
+    if (isSelected && ! isRecording && r.getWidth() >= minTrimmableWidth)
+    {
+        g.setColour (colours::accent);
+        g.fillRect ((float) (r.getX() + fadeInPx) - (float) fadeHandleSize * 0.5f, top + 1.0f,
+                    (float) fadeHandleSize, (float) fadeHandleSize);
+        g.fillRect ((float) (r.getRight() - fadeOutPx) - (float) fadeHandleSize * 0.5f, top + 1.0f,
+                    (float) fadeHandleSize, (float) fadeHandleSize);
+    }
+
+    auto labelArea = r.getIntersection (lane).reduced (4, 1).removeFromTop (12);
+    if (labelArea.getWidth() > 40)
+    {
+        g.setColour (colours::text.withAlpha (0.85f));
+        g.setFont (juce::FontOptions (10.0f));
+        g.drawText (isRecording ? juce::String ("Recording")
+                                : (labelText.isNotEmpty() ? labelText : clip.file.getParentDirectory().getFileName()),
+                    labelArea, juce::Justification::centredLeft);
+    }
+}
+
+void TrackRow::resized()
+{
+    auto h = getLocalBounds().removeFromLeft (headerWidth).reduced (10, 6);
+
+    auto row1 = h.removeFromTop (22);
+    expandButton.setBounds (row1.removeFromRight (22));
+
+    if (view.showMeters)
+    {
+        row1.removeFromRight (4);
+        meter.setBounds (row1.removeFromRight (view.showClipIndicators ? 74 : 64).withSizeKeepingCentre (view.showClipIndicators ? 74 : 64, 10));
+        row1.removeFromRight (4);
+    }
+
+    nameLabel.setBounds (row1);
+
+    h.removeFromTop (6);
+    auto row2 = h.removeFromTop (24);
+    recButton.setBounds  (row2.removeFromLeft (26));  row2.removeFromLeft (4);
+    muteButton.setBounds (row2.removeFromLeft (26));  row2.removeFromLeft (4);
+    soloButton.setBounds (row2.removeFromLeft (26));  row2.removeFromLeft (8);
+    takesButton.setBounds (row2);
+
+    // Each take lane has its two buttons under the take's name.
+    const int firstTakeY = mainLaneHeight();
+    const bool takeLanesShown = track().takesExpanded;
+
+    for (size_t i = 0; i < useTakeButtons.size(); ++i)
+    {
+        useTakeButtons[i]->setVisible (takeLanesShown);
+        deleteTakeButtons[i]->setVisible (takeLanesShown);
+
+        const int y = firstTakeY + (int) i * takeLaneHeight;
+        useTakeButtons[i]->setBounds (10, y + 21, 84, 20);
+        deleteTakeButtons[i]->setBounds (100, y + 21, 98, 20);
+    }
+}
+
+/** Topmost clip (the last one in the list) under x, or -1. */
+int TrackRow::clipAt (int x)
+{
+    if (x < headerWidth || view.sampleRate <= 0.0)
+        return -1;
+
+    const auto& clips = track().clips;
+
+    for (int i = (int) clips.size() - 1; i >= 0; --i)
+    {
+        const int x0 = headerWidth + view.xForSeconds ((double) clips[(size_t) i].timelineStart / view.sampleRate);
+        const int x1 = headerWidth + view.xForSeconds ((double) clips[(size_t) i].timelineEnd() / view.sampleRate);
+
+        if (x >= x0 && x <= x1)
+            return i;
+    }
+
+    return -1;
+}
+
+int TrackRow::edgeAt (int x, const Clip& clip) const
+{
+    const int x0 = headerWidth + view.xForSeconds ((double) clip.timelineStart / view.sampleRate);
+    const int x1 = headerWidth + view.xForSeconds ((double) clip.timelineEnd() / view.sampleRate);
+
+    if (x1 - x0 < minTrimmableWidth)   // too small to grab an edge safely: it can only be moved
+        return 0;
+
+    if (x - x0 <= edgeGrabWidth)
+        return -1;
+
+    if (x1 - x <= edgeGrabWidth)
+        return 1;
+
+    return 0;
+}
+
+int TrackRow::samplesToPixels (juce::int64 samples) const noexcept
+{
+    if (view.sampleRate <= 0.0)
+        return 0;
+
+    return (int) std::lround ((double) samples / view.sampleRate * view.pixelsPerSecond);
+}
+
+int TrackRow::fadeHandleAt (int x, int y, const Clip& clip) const
+{
+    const int x0 = headerWidth + view.xForSeconds ((double) clip.timelineStart / view.sampleRate);
+    const int x1 = headerWidth + view.xForSeconds ((double) clip.timelineEnd() / view.sampleRate);
+
+    if (x1 - x0 < minTrimmableWidth || y < 3 || y > 3 + fadeHandleZoneHeight)
+        return 0;
+
+    const int distIn = std::abs (x - (x0 + samplesToPixels (clip.fadeInSamples)));
+    const int distOut = std::abs (x - (x1 - samplesToPixels (clip.fadeOutSamples)));
+
+    if (distIn <= fadeHandleHitWidth && distIn <= distOut)
+        return -1;
+
+    if (distOut <= fadeHandleHitWidth)
+        return 1;
+
+    return 0;
+}
+
+void TrackRow::mouseMove (const juce::MouseEvent& e)
+{
+    if (e.eventComponent != this)
+        return;
+
+    if (e.y >= mainLaneHeight())   // over the take lanes
+    {
+        setMouseCursor (juce::MouseCursor::NormalCursor);
+        return;
+    }
+
+    const int ci = clipAt (e.x);
+    bool resizeCursor = false;
+
+    if (ci >= 0)
+    {
+        const auto& clip = track().clips[(size_t) ci];
+        resizeCursor = edgeAt (e.x, clip) != 0 || (isClipSelected (ci) && fadeHandleAt (e.x, e.y, clip) != 0);
+    }
+
+    setMouseCursor (resizeCursor ? juce::MouseCursor::LeftRightResizeCursor : juce::MouseCursor::NormalCursor);
+}
+
+void TrackRow::mouseDownInTakeLane (const juce::MouseEvent& e)
+{
+    const int lane = takeLaneAt (e.y);
+
+    if (lane < 0)
+        return;
+
+    if (e.mods.isPopupMenu() || e.x < headerWidth)
+        return;
+
+    const auto& takeClip = track().takes[(size_t) lane].clip;
+
+    if (e.getNumberOfClicks() >= 2)   // double click: the whole take
+    {
+        compFromTake (lane, takeClip.timelineStart, takeClip.timelineEnd());
+        return;
+    }
+
+    swipeTake = lane;
+    swipeStart = swipeEnd = snapToSamples (samplesAtX (e.x), view.sampleRate, project.tempo, view.snap);
+}
+
+void TrackRow::compFromTake (int takeIndex, juce::int64 from, juce::int64 to)
+{
+    auto& t = track();
+
+    if (! juce::isPositiveAndBelow (takeIndex, (int) t.takes.size()))
+        return;
+
+    Clip segment;
+
+    if (! takeSegment (t.takes[(size_t) takeIndex].clip, from, to, segment))
+        return;
+
+    const auto before = t.clips;
+    t.clips = insertCompSegment (t.clips, segment, minCrossfadeSamples (view.sampleRate));
+
+    if (t.clips != before && onClipsChanged != nullptr)
+        onClipsChanged (index, before, "Comp from " + t.takes[(size_t) takeIndex].name);
+
+    repaint();
+}
+
+void TrackRow::useTake (int takeIndex)
+{
+    auto& t = track();
+
+    if (juce::isPositiveAndBelow (takeIndex, (int) t.takes.size()))
+    {
+        const auto& clip = t.takes[(size_t) takeIndex].clip;
+        compFromTake (takeIndex, clip.timelineStart, clip.timelineEnd());
+    }
+}
+
+void TrackRow::deleteTake (int takeIndex)
+{
+    auto& t = track();
+
+    if (! juce::isPositiveAndBelow (takeIndex, (int) t.takes.size()))
+        return;
+
+    const auto clipsBefore = t.clips;
+    const auto takesBefore = t.takes;
+    const auto name = "Delete " + t.takes[(size_t) takeIndex].name;
+
+    t.takes.erase (t.takes.begin() + takeIndex);   // the comp clips that came from it keep playing
+
+    if (onTakesChanged != nullptr)
+        onTakesChanged (index, clipsBefore, takesBefore, name);
+}
+
+void TrackRow::showFadeMenu (int clipIndex)
+{
+    static const int lengthsMs[] = { 0, 10, 50, 100, 250, 500, 1000 };
+    constexpr int numLengths = (int) (sizeof (lengthsMs) / sizeof (lengthsMs[0]));
+
+    auto label = [] (int ms) -> juce::String
+    {
+        if (ms == 0)
+            return "None";
+
+        return ms >= 1000 ? juce::String (ms / 1000) + " s" : juce::String (ms) + " ms";
+    };
+
+    const auto& clip = track().clips[(size_t) clipIndex];
+
+    juce::PopupMenu fadeInMenu, fadeOutMenu, menu;
+
+    for (int i = 0; i < numLengths; ++i)
+    {
+        const auto samples = (juce::int64) std::llround (lengthsMs[i] * 0.001 * view.sampleRate);
+        fadeInMenu.addItem (100 + i, label (lengthsMs[i]), true, clip.fadeInSamples == samples);
+        fadeOutMenu.addItem (200 + i, label (lengthsMs[i]), true, clip.fadeOutSamples == samples);
+    }
+
+    menu.addSubMenu ("Fade in", fadeInMenu);
+    menu.addSubMenu ("Fade out", fadeOutMenu);
+    menu.addSeparator();
+    menu.addItem (300, "Clear fades", clip.fadeInSamples > 0 || clip.fadeOutSamples > 0);
+
+    menu.showMenuAsync (juce::PopupMenu::Options(),
+                        [safeThis = juce::Component::SafePointer<TrackRow> (this), clipIndex, sampleRate = view.sampleRate] (int result)
+    {
+        if (safeThis == nullptr || result == 0)
+            return;
+
+        auto& clips = safeThis->track().clips;
+
+        if (! juce::isPositiveAndBelow (clipIndex, (int) clips.size()))
+            return;
+
+        const auto before = clips;
+        auto& target = clips[(size_t) clipIndex];
+
+        if (result >= 100 && result < 100 + numLengths)
+            target = withFadeIn (target, (juce::int64) std::llround (lengthsMs[result - 100] * 0.001 * sampleRate));
+        else if (result >= 200 && result < 200 + numLengths)
+            target = withFadeOut (target, (juce::int64) std::llround (lengthsMs[result - 200] * 0.001 * sampleRate));
+        else if (result == 300)
+            target.fadeInSamples = target.fadeOutSamples = 0;
+
+        if (clips != before && safeThis->onClipsChanged != nullptr)
+            safeThis->onClipsChanged (safeThis->index, before, "Set fade");
+
+        safeThis->repaint();
+    });
+}
+
+void TrackRow::mouseDown (const juce::MouseEvent& e)
+{
+    if (onSelected != nullptr)
+        onSelected (index);
+
+    if (e.eventComponent != this)   // the name label forwards its clicks here too
+        return;
+
+    dragActive = false;
+    dragMode = DragMode::none;
+    swipeTake = -1;
+    swipeActive = false;
+
+    if (e.y >= mainLaneHeight())    // in a take lane (or its header)
+    {
+        dragClip = -1;
+        mouseDownInTakeLane (e);
+        return;
+    }
+
+    dragClip = clipAt (e.x);
+
+    if (dragClip >= 0 && e.mods.isPopupMenu())   // right click: select the clip and offer the fade presets
+    {
+        if (onClipSelected != nullptr)
+            onClipSelected (index, dragClip);
+
+        const int clipToEdit = dragClip;
+        dragClip = -1;
+        showFadeMenu (clipToEdit);
+        return;
+    }
+
+    if (dragClip >= 0)
+    {
+        dragBefore = track().clips;
+        dragOriginal = track().clips[(size_t) dragClip];
+
+        // The fade handles only work on the selected clip, so a click near a corner of another clip just selects it.
+        const int handle = isClipSelected (dragClip) ? fadeHandleAt (e.x, e.y, dragOriginal) : 0;
+
+        if (handle != 0)
+        {
+            dragMode = handle < 0 ? DragMode::fadeIn : DragMode::fadeOut;
+        }
+        else
+        {
+            const int edge = edgeAt (e.x, dragOriginal);
+            dragMode = edge < 0 ? DragMode::trimStart : (edge > 0 ? DragMode::trimEnd : DragMode::move);
+        }
+    }
+
+    if (onClipSelected != nullptr)
+        onClipSelected (index, dragClip);
+}
+
+void TrackRow::mouseDrag (const juce::MouseEvent& e)
+{
+    if (swipeTake >= 0 && e.eventComponent == this)
+    {
+        swipeEnd = snapToSamples (samplesAtX (e.x), view.sampleRate, project.tempo, view.snap);
+        swipeActive = swipeActive || e.getDistanceFromDragStart() >= 4;
+        repaint();
+        return;
+    }
+
+    if (dragClip < 0 || e.eventComponent != this)
+        return;
+
+    if (! dragActive)
+    {
+        if (e.getDistanceFromDragStart() < 4)   // ignore small jitters while clicking
+            return;
+
+        dragActive = true;
+    }
+
+    const double deltaSeconds = (double) e.getDistanceFromDragStartX() / view.pixelsPerSecond;
+    const auto deltaSamples = (juce::int64) std::llround (deltaSeconds * view.sampleRate);
+    auto& clip = track().clips[(size_t) dragClip];
+
+    switch (dragMode)
+    {
+        case DragMode::move:
+            clip.timelineStart = movedClipStart (dragOriginal.timelineStart, deltaSeconds, view.sampleRate,
+                                                 project.tempo, view.snap);
+            break;
+
+        case DragMode::trimStart:
+            clip = trimClipStart (dragOriginal, snapToSamples (dragOriginal.timelineStart + deltaSamples,
+                                                               view.sampleRate, project.tempo, view.snap));
+            break;
+
+        case DragMode::trimEnd:
+            clip = trimClipEnd (dragOriginal, snapToSamples (dragOriginal.timelineEnd() + deltaSamples,
+                                                             view.sampleRate, project.tempo, view.snap));
+            break;
+
+        case DragMode::fadeIn:
+            clip = withFadeIn (dragOriginal, dragOriginal.fadeInSamples + deltaSamples);
+            break;
+
+        case DragMode::fadeOut:
+            clip = withFadeOut (dragOriginal, dragOriginal.fadeOutSamples - deltaSamples);
+            break;
+
+        case DragMode::none:
+            break;
+    }
+
+    repaint();
+}
+
+void TrackRow::mouseUp (const juce::MouseEvent& e)
+{
+    if (e.eventComponent != this)
+        return;
+
+    if (swipeTake >= 0)   // the swipe is over: comp the range from that take
+    {
+        const int takeIndex = swipeTake;
+        const bool swiped = swipeActive;
+        const auto from = juce::jmin (swipeStart, swipeEnd), to = juce::jmax (swipeStart, swipeEnd);
+
+        swipeTake = -1;
+        swipeActive = false;
+
+        if (swiped)
+            compFromTake (takeIndex, from, to);
+
+        repaint();
+        return;
+    }
+
+    if (dragActive && onClipsChanged != nullptr)
+    {
+        const char* name = dragMode == DragMode::move ? "Move clip"
+                         : (dragMode == DragMode::fadeIn || dragMode == DragMode::fadeOut) ? "Change fade"
+                         : "Trim clip";
+        onClipsChanged (index, dragBefore, name);
+    }
+
+    dragActive = false;
+    dragClip = -1;
+    dragMode = DragMode::none;
+}
+} // namespace ts9

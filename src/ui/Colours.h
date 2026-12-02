@@ -1,0 +1,27 @@
+#pragma once
+#include <juce_graphics/juce_graphics.h>
+
+namespace ts9::colours
+{
+inline const juce::Colour background     { 0xff15171a };
+inline const juce::Colour panel          { 0xff1c1f23 };
+inline const juce::Colour stripPanel     { 0xff1a1d21 };
+inline const juce::Colour headerBg       { 0xff20242a };
+inline const juce::Colour headerSelected { 0xff2b3038 };
+inline const juce::Colour lane           { 0xff191b1f };
+inline const juce::Colour laneSelected   { 0xff1e2126 };
+inline const juce::Colour grid           { 0xff2a2e35 };
+inline const juce::Colour border         { 0xff30343b };
+inline const juce::Colour text           { 0xffe6e9ee };
+inline const juce::Colour mutedText      { 0xff9aa1ab };
+inline const juce::Colour accent         { 0xffe8a23a };
+inline const juce::Colour record         { 0xffc93a3f };
+inline const juce::Colour mute           { 0xff2f6bc4 };
+inline const juce::Colour solo           { 0xffe8c13a };
+inline const juce::Colour playhead       { 0xfff2f4f7 };
+inline const juce::Colour clip           { 0xff2b4a5f };
+inline const juce::Colour clipBorder     { 0xff4f86a8 };
+inline const juce::Colour waveform       { 0xffbcd9ec };
+inline const juce::Colour clipSelected   { 0xff3a6a8a };
+inline const juce::Colour clipBorderSelected { 0xffe8a23a };
+} // namespace ts9::colours

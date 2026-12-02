@@ -1,0 +1,111 @@
+cmake_minimum_required(VERSION 3.22)
+project(Aravel VERSION 0.0.31 LANGUAGES C CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "Minimum macOS version")
+
+option(TS9_BUILD_APP   "Build the Aravel application" ON)
+option(TS9_BUILD_TESTS "Build the unit tests" OFF)
+# JUCE: use the local copy when it exists (~/JUCE on Linux and macOS,
+# C:/JUCE on Windows), otherwise download it. Override with -DTS9_JUCE_DIR=<path>.
+if(WIN32)
+    set(TS9_DEFAULT_JUCE_DIR "C:/JUCE")
+else()
+    set(TS9_DEFAULT_JUCE_DIR "$ENV{HOME}/JUCE")
+endif()
+set(TS9_JUCE_DIR "${TS9_DEFAULT_JUCE_DIR}" CACHE PATH "Path to a local JUCE checkout")
+option(TS9_FETCH_JUCE "Download JUCE if the local copy is not found (used by CI)" ON)
+set(TS9_JUCE_TAG "8.0.17-security" CACHE STRING "JUCE git tag to download when there is no local copy")
+
+if(EXISTS "${TS9_JUCE_DIR}/CMakeLists.txt")
+    message(STATUS "Using local JUCE: ${TS9_JUCE_DIR}")
+    add_subdirectory("${TS9_JUCE_DIR}" "${CMAKE_BINARY_DIR}/juce")
+elseif(TS9_FETCH_JUCE)
+    message(STATUS "No local JUCE at ${TS9_JUCE_DIR}, downloading tag ${TS9_JUCE_TAG}")
+    include(FetchContent)
+    FetchContent_Declare(JUCE
+        GIT_REPOSITORY https://github.com/juce-framework/JUCE.git
+        GIT_TAG        ${TS9_JUCE_TAG}
+        GIT_SHALLOW    ON)
+    FetchContent_MakeAvailable(JUCE)
+else()
+    message(FATAL_ERROR "JUCE not found at ${TS9_JUCE_DIR}. Set -DTS9_JUCE_DIR=<path> or enable TS9_FETCH_JUCE.")
+endif()
+
+# Logic with no audio-device or GUI dependency. It is compiled into both the
+# app and the unit tests, so JUCE modules are only ever compiled once per target.
+set(TS9_LOGIC_SOURCES
+    src/engine/DeviceProfile.cpp
+    src/engine/WavWriter.cpp
+    src/engine/CaptureEngine.cpp
+    src/engine/PlaybackEngine.cpp
+    src/engine/ClipRender.cpp
+    src/engine/SetupCheck.cpp
+    src/engine/AppSettings.cpp
+    src/engine/AppPaths.cpp
+    src/engine/RecordSafety.cpp
+    src/project/Tempo.cpp
+    src/project/ViewMath.cpp
+    src/project/Project.cpp
+    src/project/ProjectFile.cpp
+    src/project/WaveformPeaks.cpp
+    src/project/ClipEdit.cpp
+    src/project/ClipFade.cpp
+    src/project/EditHistory.cpp
+    src/project/LivePeaks.cpp
+    src/dsp/ChannelStrip.cpp
+    src/transport/InternalTransport.cpp)
+
+if(TS9_BUILD_TESTS)
+    juce_add_console_app(ts9_tests PRODUCT_NAME "ts9_tests")
+    target_sources(ts9_tests PRIVATE tests/TestMain.cpp ${TS9_LOGIC_SOURCES})
+    target_include_directories(ts9_tests PRIVATE src)
+    target_compile_definitions(ts9_tests PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
+    target_link_libraries(ts9_tests PRIVATE
+        juce::juce_core
+        juce::juce_data_structures
+        juce::juce_audio_basics
+        juce::juce_audio_formats
+        juce::juce_recommended_config_flags
+        juce::juce_recommended_warning_flags)
+    enable_testing()
+    add_test(NAME ts9_tests COMMAND ts9_tests)
+endif()
+
+if(TS9_BUILD_APP)
+    # Product name "Aravel" (by Studio9).
+    juce_add_gui_app(Aravel
+        PRODUCT_NAME "Aravel"
+        COMPANY_NAME "Studio9"
+        BUNDLE_ID "com.studio9.aravel")
+    target_sources(Aravel PRIVATE
+        src/Main.cpp
+        src/engine/AudioEngine.cpp
+        src/engine/SetupCheckRunner.cpp
+        src/ui/MainWindow.cpp
+        src/ui/MainComponent.cpp
+        src/ui/StripPanel.cpp
+        src/ui/SettingsComponent.cpp
+        src/ui/SetupCheckComponent.cpp
+        src/ui/TrackRow.cpp
+        src/ui/TrackArea.cpp
+        src/ui/WaveformCache.cpp
+        ${TS9_LOGIC_SOURCES})
+    target_include_directories(Aravel PRIVATE src)
+    target_compile_definitions(Aravel PRIVATE
+        JUCE_WEB_BROWSER=0
+        JUCE_USE_CURL=0
+        JUCE_APPLICATION_NAME_STRING="$<TARGET_PROPERTY:Aravel,JUCE_PRODUCT_NAME>"
+        JUCE_APPLICATION_VERSION_STRING="$<TARGET_PROPERTY:Aravel,JUCE_VERSION>")
+    target_link_libraries(Aravel PRIVATE
+        juce::juce_gui_basics
+        juce::juce_data_structures
+        juce::juce_audio_devices
+        juce::juce_audio_formats
+        juce::juce_audio_utils
+        juce::juce_dsp
+        juce::juce_recommended_config_flags
+        juce::juce_recommended_warning_flags)
+endif()

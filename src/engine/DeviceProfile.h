@@ -1,0 +1,72 @@
+#pragma once
+#include <juce_core/juce_core.h>
+
+namespace ts9
+{
+/** The TASCAM mixers that Aravel supports. The model is chosen when a project is created and never changes. */
+enum class Model { model12, model16, model24 };
+
+/** One track of a model's layout: how it maps to the USB channels.
+    A stereo track is a linked pair (left, right = firstUsbIn, firstUsbIn + 1). */
+struct TrackLayout
+{
+    const char* label;      // "1", "7/8", "Main" ...
+    const char* fileStem;   // take file name without ".wav"
+    int numChannels;        // 1 = mono, 2 = stereo
+    int firstUsbIn;         // zero-based USB input channel (what the computer receives)
+    int firstUsbOut;        // zero-based USB output channel (what the computer sends back), -1 = none (Main; see the Main output choice)
+    bool isMain;            // the main mix: recorded when armed, never played back
+};
+
+/** The USB layout of one mixer model. The Main track is always the last track and has no USB output of its own.
+
+    Model 12: 12 in / 10 out. Tracks 1-6 mono, 7/8 and 9/10 stereo, Main 11/12.
+    Model 16: 16 in / 14 out. Tracks 1-8 mono, 9/10, 11/12 and 13/14 stereo, Main 15/16.
+    Model 24: 24 in / 22 out. Tracks 1-12 mono, 13/14 to 21/22 stereo, Main 23/24. */
+struct DeviceProfile
+{
+    Model model;
+    const char* name;          // "Model 12"
+    const char* key;           // "model12": what the project file stores
+    int usbInputs;
+    int usbOutputs;
+    int numTracks;             // all tracks, Main included
+    const TrackLayout* layout;
+
+    static constexpr int maxUsbInputs = 24;
+    static constexpr int maxUsbOutputs = 22;
+    static constexpr int maxTracks = 18;
+    static constexpr int maxMainOutputChoices = 6;   // none + up to 5 stereo pairs (Model 24)
+
+    int mainTrackIndex() const noexcept      { return numTracks - 1; }
+    int numPlayableTracks() const noexcept   { return numTracks - 1; }
+
+    const TrackLayout& getTrack (int index) const;
+
+    /** "Track 1" .. "Track 9/10", "Main". */
+    juce::String getDefaultTrackName (int index) const;
+
+    /** Where Main can be listened to: choice 0 = none, then each stereo track's USB return in track order
+        (Model 12: 7/8, 9/10). */
+    int getNumMainOutputChoices() const;
+    int getMainOutputChannel (int choice) const;       // first USB output channel, -1 = none
+    juce::String getMainOutputLabel (int choice) const; // "None", "USB 7/8" ...
+    int clampMainOutputChoice (int choice) const;
+
+    /** Can this track be used with an audio interface that has `activeInputs` USB inputs and `activeOutputs` USB
+        outputs? Its inputs must exist (to record it) and, if it has a USB output of its own, that must exist too
+        (to play it back). Main only needs its inputs. With fewer channels the first tracks work and the rest are off:
+        8 in / 8 out on a Model 12 gives tracks 1 to 6 and 7/8. */
+    bool isTrackAvailable (int index, int activeInputs, int activeOutputs) const;
+
+    /** "11/12", "15/16", "23/24": the USB channels of the Main track. */
+    juce::String getMainLabel() const;
+
+    static const DeviceProfile& get (Model);
+
+    /** False when `key` is not one of the known model keys. */
+    static bool fromKey (const juce::String& key, Model& result);
+
+    static int toIndex (Model m) noexcept   { return (int) m; }
+};
+} // namespace ts9
