@@ -90,6 +90,13 @@ MainComponent::MainComponent()
         stripPanel.setTrack (project.getTrack (index), project.profile());
     };
 
+    // Strip changes go into the selected track; the 30 Hz timer hands them to the audio thread, and the unsaved
+    // changes check sees them through the project fingerprint.
+    stripPanel.onSettingsChanged = [this] (const ChannelStripSettings& s)
+    {
+        project.getTrack (juce::jlimit (0, project.getNumTracks() - 1, selectedTrackIndex)).strip = s;
+    };
+
     // Click or drag on the ruler: move the playhead (not while recording, not while the unit owns it).
     trackArea.onLocateRequested = [this] (double seconds)
     {
@@ -729,6 +736,7 @@ void MainComponent::syncPlaybackState()
 
         playback.setMuted (i, t.muted || ! visible);
         playback.setSoloed (i, t.soloed && visible);
+        playback.setStripSettings (i, t.strip);
     }
 }
 
@@ -1356,6 +1364,14 @@ void MainComponent::timerCallback()
     if (shuttleDirection != 0)
         transport.locate (transport.getPositionSamples()
                             + (juce::int64) std::llround (shuttleDirection * shuttleSpeed * elapsed * engine.getSampleRate()));
+
+    {
+        // The gain reduction meters of the strip panel show the selected track.
+        const auto& playback = engine.getPlayback();
+        stripPanel.setReductionMeters (playback.getGateReductionDb (selectedTrackIndex),
+                                       playback.getCompressorReductionDb (selectedTrackIndex),
+                                       playback.getLimiterReductionDb (selectedTrackIndex));
+    }
 
     const double seconds = (double) transport.getPositionSamples() / engine.getSampleRate();
 

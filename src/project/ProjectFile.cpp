@@ -67,6 +67,40 @@ static juce::String pathToString (const juce::File& file, const juce::File& fold
     return file.getFullPathName();
 }
 
+static juce::var stripToVar (const ChannelStripSettings& st)
+{
+    auto* o = new juce::DynamicObject();
+
+    juce::Array<juce::var> enabled;
+    for (const bool e : st.enabled)
+        enabled.add (e);
+
+    o->setProperty ("enabled", enabled);
+    o->setProperty ("bypassAll", st.bypassAll);
+    o->setProperty ("clipGainDb", (double) st.clipGainDb);
+    o->setProperty ("phaseInvert", st.phaseInvert);
+    o->setProperty ("tapeDriveDb", (double) st.tapeDriveDb);
+    o->setProperty ("tapeTone", (double) st.tapeTone);
+    o->setProperty ("gateThresholdDb", (double) st.gateThresholdDb);
+    o->setProperty ("gateRatio", st.gateRatio);
+    o->setProperty ("gateDetectorHighPass", st.gateDetectorHighPass);
+    o->setProperty ("compThresholdDb", (double) st.compThresholdDb);
+    o->setProperty ("compRatio", (double) st.compRatio);
+    o->setProperty ("compAttackMs", (double) st.compAttackMs);
+    o->setProperty ("compReleaseMs", (double) st.compReleaseMs);
+    o->setProperty ("compMakeupDb", (double) st.compMakeupDb);
+    o->setProperty ("eqHighPass", st.eqHighPass);
+    o->setProperty ("limiterCeiling", st.limiterCeiling);
+
+    for (size_t i = 0; i < st.eqFreqHz.size(); ++i)
+    {
+        o->setProperty (juce::Identifier ("eqFreqHz" + juce::String ((int) i)), (double) st.eqFreqHz[i]);
+        o->setProperty (juce::Identifier ("eqGainDb" + juce::String ((int) i)), (double) st.eqGainDb[i]);
+    }
+
+    return juce::var (o);
+}
+
 static juce::var clipToVar (const Clip& c, const juce::File& folder)
 {
     auto* o = new juce::DynamicObject();
@@ -120,6 +154,7 @@ juce::String toJsonString (const Project& p, const juce::File& folder, double sa
         o->setProperty ("height", t.heightMultiplier);
         o->setProperty ("takesExpanded", t.takesExpanded);
         o->setProperty ("nextTakeNumber", t.nextTakeNumber);
+        o->setProperty ("strip", stripToVar (t.strip));
 
         juce::Array<juce::var> clips;
         for (const auto& c : t.clips)
@@ -215,6 +250,31 @@ juce::int64 fingerprint (const Project& p, const juce::File& folder)
         f.add (t.takesExpanded);
         f.add (t.nextTakeNumber);
 
+        for (const bool e : t.strip.enabled)
+            f.add (e);
+
+        f.add (t.strip.bypassAll);
+        f.add ((double) t.strip.clipGainDb);
+        f.add (t.strip.phaseInvert);
+        f.add ((double) t.strip.tapeDriveDb);
+        f.add ((double) t.strip.tapeTone);
+        f.add ((double) t.strip.gateThresholdDb);
+        f.add (t.strip.gateRatio);
+        f.add (t.strip.gateDetectorHighPass);
+        f.add ((double) t.strip.compThresholdDb);
+        f.add ((double) t.strip.compRatio);
+        f.add ((double) t.strip.compAttackMs);
+        f.add ((double) t.strip.compReleaseMs);
+        f.add ((double) t.strip.compMakeupDb);
+        f.add (t.strip.eqHighPass);
+        f.add (t.strip.limiterCeiling);
+
+        for (size_t i = 0; i < t.strip.eqFreqHz.size(); ++i)
+        {
+            f.add ((double) t.strip.eqFreqHz[i]);
+            f.add ((double) t.strip.eqGainDb[i]);
+        }
+
         f.add ((int) t.clips.size());
         for (const auto& c : t.clips)
             addClip (f, c, folder);
@@ -266,6 +326,57 @@ static juce::String getString (const juce::var& obj, const char* key)
 {
     const auto v = obj.getProperty (juce::Identifier (key), juce::var());
     return v.isString() ? v.toString() : juce::String();
+}
+
+/** A missing or damaged "strip" object gives the default settings. */
+static ChannelStripSettings stripFromVar (const juce::var& v)
+{
+    ChannelStripSettings st;
+
+    if (! v.isObject())
+        return st;
+
+    if (auto* enabled = v.getProperty ("enabled", juce::var()).getArray())
+        for (size_t i = 0; i < st.enabled.size() && (int) i < enabled->size(); ++i)
+        {
+            const auto& e = enabled->getReference ((int) i);
+            st.enabled[i] = (e.isBool() || e.isInt() || e.isInt64()) ? (bool) e : st.enabled[i];
+        }
+
+    st.bypassAll = getBool (v, "bypassAll", false);
+    st.clipGainDb = (float) juce::jlimit ((double) ChannelStripSettings::clipGainMinDb, (double) ChannelStripSettings::clipGainMaxDb,
+                                          getDouble (v, "clipGainDb", 0.0));
+    st.phaseInvert = getBool (v, "phaseInvert", false);
+    st.tapeDriveDb = (float) juce::jlimit ((double) ChannelStripSettings::tapeDriveMinDb, (double) ChannelStripSettings::tapeDriveMaxDb,
+                                           getDouble (v, "tapeDriveDb", ChannelStripSettings::tapeDriveDefaultDb));
+    st.tapeTone = (float) juce::jlimit (0.0, 1.0, getDouble (v, "tapeTone", ChannelStripSettings::tapeToneDefault));
+    st.gateThresholdDb = (float) juce::jlimit ((double) ChannelStripSettings::gateThresholdMinDb, (double) ChannelStripSettings::gateThresholdMaxDb,
+                                               getDouble (v, "gateThresholdDb", ChannelStripSettings::gateThresholdDefaultDb));
+    st.gateRatio = juce::jlimit (ChannelStripSettings::gateRatioLow, ChannelStripSettings::gateRatioHigh,
+                                 (int) getDouble (v, "gateRatio", ChannelStripSettings::gateRatioMid));
+    st.gateDetectorHighPass = getBool (v, "gateDetectorHighPass", false);
+
+    const auto limited = [&v] (const char* key, float lo, float hi, float fallback)
+    {
+        return (float) juce::jlimit ((double) lo, (double) hi, getDouble (v, key, (double) fallback));
+    };
+
+    st.compThresholdDb = limited ("compThresholdDb", ChannelStripSettings::compThresholdMinDb, ChannelStripSettings::compThresholdMaxDb, ChannelStripSettings::compThresholdDefaultDb);
+    st.compRatio = limited ("compRatio", ChannelStripSettings::compRatioMin, ChannelStripSettings::compRatioMax, ChannelStripSettings::compRatioDefault);
+    st.compAttackMs = limited ("compAttackMs", ChannelStripSettings::compAttackMinMs, ChannelStripSettings::compAttackMaxMs, ChannelStripSettings::compAttackDefaultMs);
+    st.compReleaseMs = limited ("compReleaseMs", ChannelStripSettings::compReleaseMinMs, ChannelStripSettings::compReleaseMaxMs, ChannelStripSettings::compReleaseDefaultMs);
+    st.compMakeupDb = limited ("compMakeupDb", ChannelStripSettings::compMakeupMinDb, ChannelStripSettings::compMakeupMaxDb, ChannelStripSettings::compMakeupDefaultDb);
+    st.eqHighPass = getBool (v, "eqHighPass", false);
+    st.limiterCeiling = juce::jlimit (0, 2, (int) getDouble (v, "limiterCeiling", (double) ChannelStripSettings::limiterCeilingDefault));
+
+    for (size_t i = 0; i < st.eqFreqHz.size(); ++i)
+    {
+        const juce::String freqKey = "eqFreqHz" + juce::String ((int) i);
+        const juce::String gainKey = "eqGainDb" + juce::String ((int) i);
+        st.eqFreqHz[i] = limited (freqKey.toRawUTF8(), ChannelStripSettings::eqFreqMinHz[i], ChannelStripSettings::eqFreqMaxHz[i], ChannelStripSettings::eqFreqDefaultHz[i]);
+        st.eqGainDb[i] = limited (gainKey.toRawUTF8(), ChannelStripSettings::eqGainMinDb, ChannelStripSettings::eqGainMaxDb, 0.0f);
+    }
+    return st;
 }
 
 static bool clipFromVar (const juce::var& v, const juce::File& folder, Clip& c)
@@ -390,6 +501,7 @@ LoadResult fromJsonString (const juce::String& text, const juce::File& folder, P
             t.soloed = getBool (tv, "soloed", false);
             t.heightMultiplier = getInt64 (tv, "height", 1) == 2 ? 2 : 1;
             t.takesExpanded = getBool (tv, "takesExpanded", false);
+            t.strip = stripFromVar (tv.getProperty ("strip", juce::var()));
             t.clips.clear();
             t.takes.clear();
 

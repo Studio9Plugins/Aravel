@@ -8,7 +8,7 @@ A deliberately small, DAW-less multitrack recorder and editor for the **TASCAM M
 
 Aravel records the mixer's USB channels to tracks, plays them back into the mixer's channel strips, and (planned) can follow the unit's own transport. It is meant as an improved, extended take on the onboard SD card recorder, without the setup of a full DAW.
 
-> **Status: version 0.0.31.** A working recorder and editor prototype: it records armed tracks to disk (crash-safe, with a live waveform), plays clips back to the mixer, and edits clips (move, trim, split, copy, paste, duplicate, fades, delete, undo/redo). Recording now follows the Model 12's real channel format (6 mono, 2 stereo pairs, Main); projects are saved in a project folder (0.0.21); the channel strip DSP and sync are still to come. See the [roadmap](#roadmap).
+> **Status: version 0.0.38.** A working recorder and editor prototype: it records armed tracks to disk (crash-safe, with a live waveform), plays clips back to the mixer, and edits clips (move, trim, split, copy, paste, duplicate, fades, delete, undo/redo). Recording now follows the Model 12's real channel format (6 mono, 2 stereo pairs, Main); projects are saved in a project folder (0.0.21); the five channel strip modules, Tape Saturation (0.0.32), Gain (0.0.33: Clip Gain and Phase Invert), Gate/Expander (0.0.34), Compressor (0.0.35, gain reduction meters and a scrolling strip panel in 0.0.36) the 5 Band EQ (0.0.37) and the Limiter (0.0.38), are in, which completes the channel strip modules; the other strip modules and sync are still to come. See the [roadmap](#roadmap).
 
 ## Goals
 

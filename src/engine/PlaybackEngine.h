@@ -60,6 +60,9 @@ public:
     void setMuted (int track, bool shouldBeMuted);
     void setSoloed (int track, bool shouldBeSoloed);
 
+    /** Hands a track's channel strip settings to the audio thread (thread-safe, no allocation). */
+    void setStripSettings (int track, const ChannelStripSettings& settings);
+
     /** Sends the Main track to the USB output pair that starts at this zero-based channel (for example 6 = 7/8 on the Model 12),
         or -1 for none. The track that normally uses that pair is switched off. Survives prepare(). */
     void setMainOutput (int firstOutputChannel);
@@ -83,6 +86,12 @@ public:
         returns the peak (0..1) of one channel since the last call. The clip indicator stays lit until cleared.
         They only touch atomics, so a const engine can be polled by the UI. */
     float pollOutputMeter (int track, int channel) const noexcept;
+
+    /** Gain reduction of a track's Gate/Expander and Compressor in dB (0 = none, negative = reduction), for the
+        strip panel's meters. 0 for a track that is not running or does not exist. */
+    float getGateReductionDb (int track) const noexcept;
+    float getCompressorReductionDb (int track) const noexcept;
+    float getLimiterReductionDb (int track) const noexcept;
     bool isOutputClipped (int track, int channel) const noexcept;
     void clearOutputClip (int track, int channel) const noexcept;
 

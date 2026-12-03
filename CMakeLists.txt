@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(Aravel VERSION 0.0.31 LANGUAGES C CXX)
+project(Aravel VERSION 0.0.38 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -56,6 +56,11 @@ set(TS9_LOGIC_SOURCES
     src/project/EditHistory.cpp
     src/project/LivePeaks.cpp
     src/dsp/ChannelStrip.cpp
+    src/dsp/TapeSaturation.cpp
+    src/dsp/GateExpander.cpp
+    src/dsp/Limiter.cpp
+    src/dsp/Compressor.cpp
+    src/dsp/FiveBandEq.cpp
     src/transport/InternalTransport.cpp)
 
 if(TS9_BUILD_TESTS)

@@ -1,6 +1,7 @@
 #pragma once
 #include <juce_core/juce_core.h>
 #include <vector>
+#include "dsp/StripSettings.h"
 #include "engine/DeviceProfile.h"
 #include "project/Clip.h"
 #include "project/Take.h"
@@ -25,6 +26,7 @@ struct TrackInfo
     std::vector<Take> takes;          // every recording pass, newest last (up to maxTakesPerTrack)
     bool takesExpanded = false;       // the take lanes are shown under the track
     int nextTakeNumber = 1;
+    ChannelStripSettings strip;       // this track's channel strip (saved in the song file)
 };
 
 /** Project settings and the tracks of the project's model (Model 12: 9 tracks, Model 16: 12, Model 24: 18; the last

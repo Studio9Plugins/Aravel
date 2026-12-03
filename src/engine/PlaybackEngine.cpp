@@ -129,6 +129,27 @@ void PlaybackEngine::setSoloed (int track, bool shouldBeSoloed)
         tracks[(size_t) track]->soloed.store (shouldBeSoloed);
 }
 
+void PlaybackEngine::setStripSettings (int track, const ChannelStripSettings& settings)
+{
+    if (juce::isPositiveAndBelow (track, (int) tracks.size()))
+        tracks[(size_t) track]->strip.setSettings (settings);
+}
+
+float PlaybackEngine::getGateReductionDb (int track) const noexcept
+{
+    return juce::isPositiveAndBelow (track, (int) tracks.size()) ? tracks[(size_t) track]->strip.getGateReductionDb() : 0.0f;
+}
+
+float PlaybackEngine::getCompressorReductionDb (int track) const noexcept
+{
+    return juce::isPositiveAndBelow (track, (int) tracks.size()) ? tracks[(size_t) track]->strip.getCompressorReductionDb() : 0.0f;
+}
+
+float PlaybackEngine::getLimiterReductionDb (int track) const noexcept
+{
+    return juce::isPositiveAndBelow (track, (int) tracks.size()) ? tracks[(size_t) track]->strip.getLimiterReductionDb() : 0.0f;
+}
+
 float PlaybackEngine::pollOutputMeter (int track, int channel) const noexcept
 {
     if (! juce::isPositiveAndBelow (track, (int) tracks.size()) || ! juce::isPositiveAndBelow (channel, maxChannels))
@@ -251,6 +272,7 @@ void PlaybackEngine::process (const float* const* inputs, int numInputChannels,
         {
             t.playGain = 0.0f;
             t.monGain = 0.0f;
+            t.strip.clearReductionMeters();
             continue;
         }
 
@@ -268,7 +290,10 @@ void PlaybackEngine::process (const float* const* inputs, int numInputChannels,
 
         // Nothing to play or monitor, and nothing left to fade out: no ring read, no strip, no meter.
         if (playTarget == 0.0f && monTarget == 0.0f && t.playGain == 0.0f && t.monGain == 0.0f)
+        {
+            t.strip.clearReductionMeters();     // the strip is not running: its meters read 0
             continue;
+        }
 
         for (int done = 0; done < numSamples; done += blockCapacity)
         {

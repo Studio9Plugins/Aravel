@@ -24,6 +24,11 @@
 #include "project/Tempo.h"
 #include "project/ViewMath.h"
 #include "dsp/ChannelStrip.h"
+#include "dsp/Compressor.h"
+#include "dsp/FiveBandEq.h"
+#include "dsp/GateExpander.h"
+#include "dsp/Limiter.h"
+#include "dsp/TapeSaturation.h"
 #include "transport/InternalTransport.h"
 
 using namespace ts9;
@@ -736,6 +741,7 @@ struct StripAndTransportTests : public juce::UnitTest
         beginTest ("clip gain is applied unless bypassed");
         ChannelStrip strip;
         ChannelStripSettings s;
+        s.enabled[(size_t) StripModule::tapeSaturation] = false;   // on by default since 0.0.32
         s.clipGainDb = -6.0206f;
         strip.setSettings (s);
 
@@ -3253,6 +3259,1770 @@ struct ProjectFileTests : public juce::UnitTest
     }
 };
 
+struct TapeSaturationTests : public juce::UnitTest
+{
+    TapeSaturationTests() : juce::UnitTest ("Tape saturation", "ts9") {}
+
+    static constexpr double sr = 48000.0;
+
+    static std::vector<float> sine (double freq, double amplitude, int count)
+    {
+        std::vector<float> v ((size_t) count);
+        for (int i = 0; i < count; ++i)
+            v[(size_t) i] = (float) (amplitude * std::sin (2.0 * juce::MathConstants<double>::pi * freq * (double) i / sr));
+        return v;
+    }
+
+    /** Amplitude of one frequency (a correlation over whole periods, so skip and count must hold whole periods). */
+    static double amplitudeAt (const std::vector<float>& x, double freq, int skip, int count)
+    {
+        double re = 0.0, im = 0.0;
+        for (int i = 0; i < count; ++i)
+        {
+            const double phase = 2.0 * juce::MathConstants<double>::pi * freq * (double) (skip + i) / sr;
+            re += (double) x[(size_t) (skip + i)] * std::cos (phase);
+            im += (double) x[(size_t) (skip + i)] * std::sin (phase);
+        }
+        return 2.0 * std::sqrt (re * re + im * im) / (double) count;
+    }
+
+    static std::vector<float> runMono (std::vector<float> x, float driveDb, float tone)
+    {
+        TapeSaturation t;
+        t.prepare (sr);
+        t.setParameters (driveDb, tone);
+        float* channels[1] = { x.data() };
+        t.process (channels, 1, (int) x.size());
+        return x;
+    }
+
+    static float peakOf (const std::vector<float>& x)
+    {
+        float p = 0.0f;
+        for (const float v : x)
+            p = std::max (p, std::abs (v));
+        return p;
+    }
+
+    static float maxDifference (const juce::AudioBuffer<float>& a, const juce::AudioBuffer<float>& b)
+    {
+        float d = 0.0f;
+        for (int c = 0; c < a.getNumChannels(); ++c)
+            for (int i = 0; i < a.getNumSamples(); ++i)
+                d = std::max (d, std::abs (a.getSample (c, i) - b.getSample (c, i)));
+        return d;
+    }
+
+    static juce::AudioBuffer<float> makeBuffer (int channels, int samples, double amplitude)
+    {
+        juce::AudioBuffer<float> b (channels, samples);
+        const auto s = sine (1000.0, amplitude, samples);
+
+        for (int c = 0; c < channels; ++c)
+            for (int i = 0; i < samples; ++i)
+                b.setSample (c, i, s[(size_t) i]);
+
+        return b;
+    }
+
+    void runTest() override
+    {
+        beginTest ("silence stays silent");
+        {
+            const auto y = runMono (std::vector<float> (2048, 0.0f), 12.0f, 0.5f);
+            expectWithinAbsoluteError (peakOf (y), 0.0f, 1.0e-9f);
+        }
+
+        beginTest ("no latency: an impulse comes out at once");
+        {
+            std::vector<float> x (64, 0.0f);
+            x[0] = 0.1f;
+            const auto y = runMono (x, 6.0f, 0.75f);
+
+            int peakIndex = 0;
+            for (int i = 1; i < (int) y.size(); ++i)
+                if (std::abs (y[(size_t) i]) > std::abs (y[(size_t) peakIndex]))
+                    peakIndex = i;
+
+            expect (peakIndex <= 1);        // the anti-aliasing adds half a sample at most
+            expect (y[0] > 0.02f);
+        }
+
+        beginTest ("quiet signals keep their level at any drive");
+        {
+            const auto x = sine (1000.0, 0.01, 9600);
+
+            for (const float drive : { 0.0f, 12.0f, 24.0f })
+            {
+                const auto y = runMono (x, drive, 1.0f);
+                const double gainDb = 20.0 * std::log10 (amplitudeAt (y, 1000.0, 2400, 7200) / 0.01);
+                expect (std::abs (gainDb) < 0.5);
+            }
+        }
+
+        beginTest ("loud signals are rounded off and get even harmonics");
+        {
+            const auto x = sine (1500.0, 0.5, 9600);
+            const auto y = runMono (x, 12.0f, 1.0f);
+
+            expect (peakOf (y) < 0.4f);     // the input peak is 0.5
+
+            const double h1 = amplitudeAt (y, 1500.0, 2400, 7200);
+            const double h2 = amplitudeAt (y, 3000.0, 2400, 7200);
+            expect (h2 / h1 > 0.02);        // the asymmetry
+            expect (h2 / h1 < 0.3);
+        }
+
+        beginTest ("the output stays bounded and finite at full drive");
+        {
+            std::vector<float> square (9600);
+            for (int i = 0; i < 9600; ++i)
+                square[(size_t) i] = (i / 240) % 2 == 0 ? 1.0f : -1.0f;
+
+            const auto y = runMono (square, 24.0f, 1.0f);
+            bool finite = true;
+            for (const float v : y)
+                finite = finite && std::isfinite (v);
+
+            expect (finite);
+            expect (peakOf (y) <= 1.0f);
+        }
+
+        beginTest ("tone: dark rounds off the highs, bright leaves them");
+        {
+            const auto x = sine (10000.0, 0.01, 9600);
+            const double dark = amplitudeAt (runMono (x, 0.0f, 0.0f), 10000.0, 2400, 7200);
+            const double bright = amplitudeAt (runMono (x, 0.0f, 1.0f), 10000.0, 2400, 7200);
+
+            expect (dark < 0.6 * bright);
+            expect (bright > 0.5 * 0.01);
+            expectWithinAbsoluteError (TapeSaturation::toneToFrequency (0.0f), 4000.0, 1.0);
+            expectWithinAbsoluteError (TapeSaturation::toneToFrequency (1.0f), 20000.0, 1.0);
+        }
+
+        beginTest ("head bump: a gentle boost around 70 Hz");
+        {
+            const auto low = runMono (sine (75.0, 0.01, 19200), 0.0f, 1.0f);
+            const auto mid = runMono (sine (1000.0, 0.01, 9600), 0.0f, 1.0f);
+            const double lowGain = amplitudeAt (low, 75.0, 6400, 12800) / 0.01;
+            const double midGain = amplitudeAt (mid, 1000.0, 2400, 7200) / 0.01;
+            const double bumpDb = 20.0 * std::log10 (lowGain / midGain);
+
+            expect (bumpDb > 0.8);
+            expect (bumpDb < 2.2);
+        }
+
+        beginTest ("stereo: the channels are processed independently");
+        {
+            const auto x = sine (1000.0, 0.3, 4800);
+            const auto mono = runMono (x, 12.0f, 0.6f);
+
+            std::vector<float> left = x, right (x.size(), 0.0f);
+            float* channels[2] = { left.data(), right.data() };
+            TapeSaturation t;
+            t.prepare (sr);
+            t.setParameters (12.0f, 0.6f);
+            t.process (channels, 2, (int) left.size());
+
+            float diff = 0.0f;
+            for (size_t i = 0; i < x.size(); ++i)
+                diff = std::max (diff, std::abs (left[i] - mono[i]));
+
+            expectWithinAbsoluteError (diff, 0.0f, 1.0e-6f);
+            expectWithinAbsoluteError (peakOf (right), 0.0f, 1.0e-9f);
+        }
+
+        beginTest ("a drive change is smoothed and then reaches the new setting");
+        {
+            const int total = 96000;
+            const auto x = sine (1000.0, 0.3, total);
+
+            auto changing = x;
+            TapeSaturation t;
+            t.prepare (sr);
+            t.setParameters (0.0f, 1.0f);
+            float* first[1] = { changing.data() };
+            t.process (first, 1, 4800);
+            t.setParameters (24.0f, 1.0f);
+            float* second[1] = { changing.data() + 4800 };
+            t.process (second, 1, total - 4800);
+
+            const auto fresh = runMono (x, 24.0f, 1.0f);
+
+            float diff = 0.0f;
+            for (int i = total - 1000; i < total; ++i)
+                diff = std::max (diff, std::abs (changing[(size_t) i] - fresh[(size_t) i]));
+
+            expectWithinAbsoluteError (diff, 0.0f, 1.0e-4f);
+        }
+
+        beginTest ("the strip: transparent until it gets settings, then Tape Saturation, bypass and the module switch");
+        {
+            const auto original = makeBuffer (1, 512, 0.5);
+
+            ChannelStrip fresh;                                    // never given settings
+            auto b = original;
+            fresh.process (b);
+            expectWithinAbsoluteError (maxDifference (b, original), 0.0f, 0.0f);
+            expectEquals (fresh.getLatencySamples(), 0);
+
+            ChannelStrip strip;
+            strip.prepare (sr, 512);
+            ChannelStripSettings s;                                // Tape Saturation on by default
+            strip.setSettings (s);
+            expect (strip.getSettings() == s);
+
+            b = original;
+            strip.process (b);
+            expect (maxDifference (b, original) > 0.001f);
+
+            s.bypassAll = true;
+            strip.setSettings (s);
+            b = original;
+            strip.process (b);
+            expectWithinAbsoluteError (maxDifference (b, original), 0.0f, 0.0f);
+
+            s.bypassAll = false;
+            s.enabled[(size_t) StripModule::tapeSaturation] = false;
+            strip.setSettings (s);
+            b = original;
+            strip.process (b);
+            expectWithinAbsoluteError (maxDifference (b, original), 0.0f, 0.0f);
+
+            // Switched on again: the signal is processed from the first sample (no stale filter memory).
+            s.enabled[(size_t) StripModule::tapeSaturation] = true;
+            strip.setSettings (s);
+            auto stereo = makeBuffer (2, 512, 0.5);
+            const auto stereoOriginal = stereo;
+            strip.process (stereo);
+            expect (maxDifference (stereo, stereoOriginal) > 0.001f);
+        }
+
+        beginTest ("the strip settings are saved with each track, with defaults for old files and limits on load");
+        {
+            const auto folder = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("ts9_strip_song");
+
+            Project p;
+            auto& st = p.getTrack (2).strip;
+            st.enabled[(size_t) StripModule::tapeSaturation] = false;
+            st.bypassAll = true;
+            st.clipGainDb = -3.0f;
+            st.tapeDriveDb = 13.5f;
+            st.tapeTone = 0.3f;
+
+            const auto text = projectfile::toJsonString (p, folder, 48000.0);
+
+            Project q;
+            expect (projectfile::fromJsonString (text, folder, q).ok);
+            const auto& r = q.getTrack (2).strip;
+            expect (! r.enabled[(size_t) StripModule::tapeSaturation]);
+            expect (r.enabled[(size_t) StripModule::gain]);
+            expect (r.bypassAll);
+            expectWithinAbsoluteError (r.clipGainDb, -3.0f, 1.0e-4f);
+            expectWithinAbsoluteError (r.tapeDriveDb, 13.5f, 1.0e-4f);
+            expectWithinAbsoluteError (r.tapeTone, 0.3f, 1.0e-4f);
+            expect (q.getTrack (0).strip == ChannelStripSettings());   // untouched tracks keep the defaults
+
+            // A file from before 0.0.32 has no "strip" object; values outside the ranges are limited.
+            auto root = juce::JSON::parse (text);
+            auto tracksVar = root.getProperty ("tracks", juce::var());
+            auto* tracks = tracksVar.getArray();
+            expect (tracks != nullptr);
+
+            if (tracks != nullptr)
+            {
+                tracks->getReference (0).getDynamicObject()->removeProperty (juce::Identifier ("strip"));
+
+                auto stripVar = tracks->getReference (2).getProperty ("strip", juce::var());
+                stripVar.getDynamicObject()->setProperty (juce::Identifier ("tapeDriveDb"), 99.0);
+                stripVar.getDynamicObject()->setProperty (juce::Identifier ("tapeTone"), -4.0);
+
+                Project old;
+                expect (projectfile::fromJsonString (juce::JSON::toString (root), folder, old).ok);
+                expect (old.getTrack (0).strip == ChannelStripSettings());
+                expectWithinAbsoluteError (old.getTrack (2).strip.tapeDriveDb, ChannelStripSettings::tapeDriveMaxDb, 1.0e-4f);
+                expectWithinAbsoluteError (old.getTrack (2).strip.tapeTone, 0.0f, 1.0e-4f);
+            }
+        }
+
+        beginTest ("the fingerprint sees strip changes");
+        {
+            const auto folder = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("ts9_strip_song");
+            Project p;
+            const auto base = projectfile::fingerprint (p, folder);
+
+            p.getTrack (1).strip.tapeDriveDb = 9.0f;
+            expect (projectfile::fingerprint (p, folder) != base);
+            p.getTrack (1).strip.tapeDriveDb = ChannelStripSettings::tapeDriveDefaultDb;
+            expect (projectfile::fingerprint (p, folder) == base);
+
+            p.getTrack (1).strip.tapeTone = 0.2f;
+            expect (projectfile::fingerprint (p, folder) != base);
+            p.getTrack (1).strip.tapeTone = ChannelStripSettings::tapeToneDefault;
+
+            p.getTrack (1).strip.enabled[(size_t) StripModule::tapeSaturation] = false;
+            expect (projectfile::fingerprint (p, folder) != base);
+            p.getTrack (1).strip.enabled[(size_t) StripModule::tapeSaturation] = true;
+
+            p.getTrack (1).strip.bypassAll = true;
+            expect (projectfile::fingerprint (p, folder) != base);
+            p.getTrack (1).strip.bypassAll = false;
+
+            p.getTrack (1).strip.clipGainDb = 2.0f;
+            expect (projectfile::fingerprint (p, folder) != base);
+            p.getTrack (1).strip.clipGainDb = 0.0f;
+            expect (projectfile::fingerprint (p, folder) == base);
+        }
+    }
+};
+
+struct GainModuleTests : public juce::UnitTest
+{
+    GainModuleTests() : juce::UnitTest ("Gain module", "ts9") {}
+
+    static juce::AudioBuffer<float> constant (int channels, int samples, float value)
+    {
+        juce::AudioBuffer<float> b (channels, samples);
+        for (int c = 0; c < channels; ++c)
+            for (int i = 0; i < samples; ++i)
+                b.setSample (c, i, value);
+        return b;
+    }
+
+    static ChannelStripSettings gainOnly (float db, bool invert)
+    {
+        ChannelStripSettings s;
+        s.enabled[(size_t) StripModule::tapeSaturation] = false;
+        s.clipGainDb = db;
+        s.phaseInvert = invert;
+        return s;
+    }
+
+    void runTest() override
+    {
+        beginTest ("clip gain sets the level from the first sample (no latency)");
+        {
+            ChannelStrip strip;
+            strip.setSettings (gainOnly (6.0206f, false));
+
+            auto b = constant (2, 64, 0.25f);
+            strip.process (b);
+
+            for (int c = 0; c < 2; ++c)
+            {
+                expectWithinAbsoluteError (b.getSample (c, 0), 0.5f, 1.0e-4f);
+                expectWithinAbsoluteError (b.getSample (c, 63), 0.5f, 1.0e-4f);
+            }
+
+            expectEquals (strip.getLatencySamples(), 0);
+        }
+
+        beginTest ("the range is -12 dB to +12 dB and larger settings are limited");
+        {
+            ChannelStrip low, high;
+            low.setSettings (gainOnly (-40.0f, false));
+            high.setSettings (gainOnly (40.0f, false));
+
+            auto a = constant (1, 8, 1.0f);
+            auto b = constant (1, 8, 1.0f);
+            low.process (a);
+            high.process (b);
+
+            expectWithinAbsoluteError (a.getSample (0, 4), std::pow (10.0f, -12.0f / 20.0f), 1.0e-4f);
+            expectWithinAbsoluteError (b.getSample (0, 4), std::pow (10.0f, 12.0f / 20.0f), 1.0e-3f);
+        }
+
+        beginTest ("phase invert flips the polarity, alone or with gain");
+        {
+            ChannelStrip strip;
+            strip.setSettings (gainOnly (0.0f, true));
+
+            auto b = constant (2, 32, 0.4f);
+            strip.process (b);
+            expectWithinAbsoluteError (b.getSample (0, 0), -0.4f, 1.0e-6f);
+            expectWithinAbsoluteError (b.getSample (1, 31), -0.4f, 1.0e-6f);
+
+            ChannelStrip both;
+            both.setSettings (gainOnly (-6.0206f, true));
+            auto c = constant (1, 32, 0.8f);
+            both.process (c);
+            expectWithinAbsoluteError (c.getSample (0, 10), -0.4f, 1.0e-4f);
+        }
+
+        beginTest ("a gain change ramps over the block");
+        {
+            ChannelStrip strip;
+            strip.setSettings (gainOnly (0.0f, false));
+
+            auto first = constant (1, 256, 1.0f);
+            strip.process (first);                                  // starts at unity
+
+            strip.setSettings (gainOnly (12.0f, false));
+            auto b = constant (1, 256, 1.0f);
+            strip.process (b);
+
+            expectWithinAbsoluteError (b.getSample (0, 0), 1.0f, 1.0e-3f);   // starts at the old gain
+            expect (b.getSample (0, 255) > 3.9f);                            // ends at the new one
+            bool rising = true;
+            for (int i = 1; i < 256; ++i)
+                rising = rising && b.getSample (0, i) >= b.getSample (0, i - 1);
+            expect (rising);
+
+            auto next = constant (1, 16, 1.0f);
+            strip.process (next);                                   // the next block holds the new gain
+            expectWithinAbsoluteError (next.getSample (0, 0), 3.9811f, 1.0e-2f);
+        }
+
+        beginTest ("the Gain switch and Bypass all turn it off");
+        {
+            ChannelStrip strip;
+            auto s = gainOnly (6.0206f, true);
+            strip.setSettings (s);
+            auto warm = constant (1, 64, 0.25f);
+            strip.process (warm);
+
+            s.enabled[(size_t) StripModule::gain] = false;
+            strip.setSettings (s);
+            auto b = constant (1, 4096, 0.25f);
+            strip.process (b);                                      // ramps from -2 to 1 over this block
+
+            auto after = constant (1, 64, 0.25f);
+            strip.process (after);                                  // unity again
+            expectWithinAbsoluteError (after.getSample (0, 0), 0.25f, 1.0e-6f);
+            expectWithinAbsoluteError (after.getSample (0, 63), 0.25f, 1.0e-6f);
+
+            s.enabled[(size_t) StripModule::gain] = true;
+            s.bypassAll = true;
+            strip.setSettings (s);
+            auto c = constant (1, 64, 0.25f);
+            strip.process (c);
+            expectWithinAbsoluteError (c.getSample (0, 0), 0.25f, 0.0f);
+            expectWithinAbsoluteError (c.getSample (0, 63), 0.25f, 0.0f);
+        }
+
+        beginTest ("Tape Saturation comes first, then the gain");
+        {
+            ChannelStrip strip;
+            ChannelStripSettings s;
+            s.clipGainDb = -12.0f;
+            strip.setSettings (s);
+
+            ChannelStrip tapeOnly;
+            auto t = s;
+            t.clipGainDb = 0.0f;
+            tapeOnly.setSettings (t);
+
+            auto a = constant (1, 200, 0.5f);
+            auto b = a;
+            strip.process (a);
+            tapeOnly.process (b);
+
+            const float ratio = a.getSample (0, 199) / b.getSample (0, 199);
+            expectWithinAbsoluteError (ratio, std::pow (10.0f, -12.0f / 20.0f), 1.0e-3f);
+        }
+
+        beginTest ("the gain and phase invert are saved per track, limited on load and seen by the fingerprint");
+        {
+            const auto folder = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("ts9_gain_song");
+
+            Project p;
+            const auto base = projectfile::fingerprint (p, folder);
+            p.getTrack (3).strip.clipGainDb = -7.5f;
+            p.getTrack (3).strip.phaseInvert = true;
+            expect (projectfile::fingerprint (p, folder) != base);
+
+            const auto text = projectfile::toJsonString (p, folder, 48000.0);
+            Project q;
+            expect (projectfile::fromJsonString (text, folder, q).ok);
+            expectWithinAbsoluteError (q.getTrack (3).strip.clipGainDb, -7.5f, 1.0e-4f);
+            expect (q.getTrack (3).strip.phaseInvert);
+            expect (! q.getTrack (2).strip.phaseInvert);
+
+            p.getTrack (3).strip.phaseInvert = false;
+            p.getTrack (3).strip.clipGainDb = 0.0f;
+            expect (projectfile::fingerprint (p, folder) == base);
+
+            auto root = juce::JSON::parse (text);
+            auto tracksVar = root.getProperty ("tracks", juce::var());
+            auto* tracks = tracksVar.getArray();
+            expect (tracks != nullptr);
+
+            if (tracks != nullptr)
+            {
+                auto stripVar = tracks->getReference (3).getProperty ("strip", juce::var());
+                stripVar.getDynamicObject()->setProperty (juce::Identifier ("clipGainDb"), 30.0);
+
+                Project limited;
+                expect (projectfile::fromJsonString (juce::JSON::toString (root), folder, limited).ok);
+                expectWithinAbsoluteError (limited.getTrack (3).strip.clipGainDb, ChannelStripSettings::clipGainMaxDb, 1.0e-4f);
+            }
+        }
+    }
+};
+
+struct GateExpanderTests : public juce::UnitTest
+{
+    GateExpanderTests() : juce::UnitTest ("Gate/Expander", "ts9") {}
+
+    static constexpr double sr = 48000.0;
+
+    static std::vector<float> sine (double freq, double amplitude, int count)
+    {
+        std::vector<float> v ((size_t) count);
+        for (int i = 0; i < count; ++i)
+            v[(size_t) i] = (float) (amplitude * std::sin (2.0 * juce::MathConstants<double>::pi * freq * (double) i / sr));
+        return v;
+    }
+
+    static float peakOf (const std::vector<float>& x, int from)
+    {
+        float p = 0.0f;
+        for (size_t i = (size_t) from; i < x.size(); ++i)
+            p = std::max (p, std::abs (x[i]));
+        return p;
+    }
+
+    /** One mono run through the expander, in one block, started open. */
+    static std::vector<float> runMono (std::vector<float> x, float thresholdDb, int ratio, bool highPass)
+    {
+        GateExpander g;
+        g.prepare (sr);
+        g.setParameters (thresholdDb, ratio, highPass);
+        float* channels[1] = { x.data() };
+        g.process (channels, 1, (int) x.size(), true);
+        return x;
+    }
+
+    static ChannelStripSettings gateOnly (float thresholdDb, int ratio, bool highPass)
+    {
+        ChannelStripSettings s;
+        s.enabled[(size_t) StripModule::tapeSaturation] = false;
+        s.enabled[(size_t) StripModule::gateExpander] = true;
+        s.gateThresholdDb = thresholdDb;
+        s.gateRatio = ratio;
+        s.gateDetectorHighPass = highPass;
+        return s;
+    }
+
+    void runTest() override
+    {
+        beginTest ("above the threshold the signal passes unchanged");
+        {
+            const auto x = sine (1000.0, 0.5, 24000);
+            const auto y = runMono (x, -32.0f, ChannelStripSettings::gateRatioMid, false);
+
+            float diff = 0.0f;
+            for (size_t i = 0; i < x.size(); ++i)
+                diff = std::max (diff, std::abs (x[i] - y[i]));
+
+            expectWithinAbsoluteError (diff, 0.0f, 1.0e-6f);
+        }
+
+        beginTest ("below the threshold the level falls by (ratio - 1) dB per dB: Low 1.5:1, Mid 2:1, High 4:1");
+        {
+            const auto x = sine (1000.0, 0.0031623, 48000);     // -50 dBFS, 18 dB under the threshold
+            const float inputPeak = peakOf (x, 47000);
+
+            const float expected[3] = { -9.0f, -18.0f, -54.0f };
+            const float tolerance[3] = { 1.5f, 1.5f, 3.0f };
+
+            for (int ratio = 0; ratio < 3; ++ratio)
+            {
+                const auto y = runMono (x, -32.0f, ratio, false);
+                const float gainDb = 20.0f * std::log10 (peakOf (y, 47000) / inputPeak);
+                expectWithinAbsoluteError (gainDb, expected[ratio], tolerance[ratio]);
+            }
+        }
+
+        beginTest ("the threshold moves the point where the expansion starts");
+        {
+            const auto x = sine (1000.0, 0.0031623, 48000);     // -50 dBFS
+            const auto open = runMono (x, -60.0f, ChannelStripSettings::gateRatioMid, false);
+            const auto closed = runMono (x, -32.0f, ChannelStripSettings::gateRatioMid, false);
+
+            expectWithinAbsoluteError (peakOf (open, 47000), peakOf (x, 47000), 1.0e-6f);
+            expect (peakOf (closed, 47000) < 0.2f * peakOf (x, 47000));
+        }
+
+        beginTest ("no latency: a loud onset after a closed gate is heard at once");
+        {
+            std::vector<float> x (24000 + 64, 0.001f);          // -60 dBFS: the gate closes
+            for (size_t i = 24000; i < x.size(); ++i)
+                x[i] = 0.5f;
+
+            const auto y = runMono (x, -32.0f, ChannelStripSettings::gateRatioMid, false);
+
+            expect (y[23999] < 0.0001f);                        // closed
+            expect (y[24000] > 0.01f);                          // the first loud sample already gets through
+            expect (y[24000 + 63] > 0.45f);                     // fully open within 64 samples (1.3 ms)
+
+            ChannelStrip strip;
+            expectEquals (strip.getLatencySamples(), 0);
+        }
+
+        beginTest ("the detector high-pass keeps low rumble from holding the gate open");
+        {
+            const auto x = sine (40.0, 0.1, 48000);             // -20 dBFS at 40 Hz
+            const auto off = runMono (x, -32.0f, ChannelStripSettings::gateRatioMid, false);
+            const auto on = runMono (x, -32.0f, ChannelStripSettings::gateRatioMid, true);
+
+            expectWithinAbsoluteError (peakOf (off, 24000), 0.1f, 1.0e-4f);      // the detector sees it: passes
+            expect (peakOf (on, 24000) < 0.08f);                                 // the detector does not: it is expanded
+        }
+
+        beginTest ("stereo: the detector follows the loudest channel, the audio is never filtered");
+        {
+            auto left = sine (1000.0, 0.5, 48000);
+            auto right = sine (500.0, 0.003, 48000);            // far under the threshold on its own
+            const auto rightIn = right;
+
+            float* channels[2] = { left.data(), right.data() };
+            GateExpander g;
+            g.prepare (sr);
+            g.setParameters (-32.0f, ChannelStripSettings::gateRatioHigh, true);
+            g.process (channels, 2, 48000, true);
+
+            expectWithinAbsoluteError (peakOf (right, 24000), peakOf (rightIn, 24000), 1.0e-6f);
+        }
+
+        beginTest ("silence stays silent and a short block or a mono strip works");
+        {
+            const auto y = runMono (std::vector<float> (4096, 0.0f), -32.0f, ChannelStripSettings::gateRatioHigh, true);
+            expectWithinAbsoluteError (peakOf (y, 0), 0.0f, 0.0f);
+
+            const auto z = runMono (std::vector<float> { 0.5f }, -32.0f, ChannelStripSettings::gateRatioMid, false);
+            expectWithinAbsoluteError (z[0], 0.5f, 1.0e-6f);
+        }
+
+        beginTest ("switching it off returns to unity and then leaves the signal untouched");
+        {
+            ChannelStrip strip;
+            strip.prepare (sr, 512);
+            strip.setSettings (gateOnly (-32.0f, ChannelStripSettings::gateRatioHigh, false));
+
+            // 0.5 s of -60 dBFS: the gate closes.
+            for (int block = 0; block < 47; ++block)
+            {
+                juce::AudioBuffer<float> b (1, 512);
+                for (int i = 0; i < 512; ++i)
+                    b.setSample (0, i, 0.001f);
+                strip.process (b);
+            }
+
+            auto s = gateOnly (-32.0f, ChannelStripSettings::gateRatioHigh, false);
+            s.enabled[(size_t) StripModule::gateExpander] = false;
+            strip.setSettings (s);
+
+            for (int block = 0; block < 3; ++block)             // 1536 samples: far more than the 1 ms the gain needs
+            {
+                juce::AudioBuffer<float> b (1, 512);
+                for (int i = 0; i < 512; ++i)
+                    b.setSample (0, i, 0.001f);
+                strip.process (b);
+            }
+
+            juce::AudioBuffer<float> last (1, 512);
+            for (int i = 0; i < 512; ++i)
+                last.setSample (0, i, 0.001f);
+            strip.process (last);
+
+            for (int i = 0; i < 512; ++i)
+                expectWithinAbsoluteError (last.getSample (0, i), 0.001f, 0.0f);
+        }
+
+        beginTest ("in the strip: after the gain, with the switch and Bypass all");
+        {
+            ChannelStrip strip;
+            strip.prepare (sr, 512);
+            auto s = gateOnly (-32.0f, ChannelStripSettings::gateRatioHigh, false);
+            s.clipGainDb = -12.0f;                              // the gate sees the signal after the gain
+            strip.setSettings (s);
+
+            const auto in = sine (1000.0, 0.05, 48000);         // -26 dBFS, and -38 dBFS after the -12 dB gain
+            std::vector<float> out;
+            for (int pos = 0; pos < 48000; pos += 512)
+            {
+                const int n = std::min (512, 48000 - pos);
+                juce::AudioBuffer<float> b (1, n);
+                for (int i = 0; i < n; ++i)
+                    b.setSample (0, i, in[(size_t) (pos + i)]);
+                strip.process (b);
+                for (int i = 0; i < n; ++i)
+                    out.push_back (b.getSample (0, i));
+            }
+
+            // The gain alone would leave a peak of 0.0126. The gate is after it, sees -38 dBFS (6 dB under the -32 dB
+            // threshold) and, at High (4:1), takes off about 18 dB more. If the gate came before the gain, it would
+            // see -26 dBFS and leave the signal alone.
+            expect (peakOf (out, 40000) < 0.004f);
+            expect (peakOf (out, 40000) > 0.0005f);
+
+            s.bypassAll = true;
+            strip.setSettings (s);
+            juce::AudioBuffer<float> b (1, 256);
+            for (int i = 0; i < 256; ++i)
+                b.setSample (0, i, 0.001f);
+            strip.process (b);
+            expectWithinAbsoluteError (b.getSample (0, 255), 0.001f, 0.0f);
+        }
+
+        beginTest ("the settings are saved per track, limited on load, off in a new track and seen by the fingerprint");
+        {
+            const auto folder = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("ts9_gate_song");
+
+            Project p;
+            expect (! p.getTrack (0).strip.enabled[(size_t) StripModule::gateExpander]);
+            const auto base = projectfile::fingerprint (p, folder);
+
+            auto& st = p.getTrack (4).strip;
+            st.enabled[(size_t) StripModule::gateExpander] = true;
+            st.gateThresholdDb = -45.5f;
+            st.gateRatio = ChannelStripSettings::gateRatioHigh;
+            st.gateDetectorHighPass = true;
+            expect (projectfile::fingerprint (p, folder) != base);
+
+            const auto text = projectfile::toJsonString (p, folder, 48000.0);
+            Project q;
+            expect (projectfile::fromJsonString (text, folder, q).ok);
+            const auto& r = q.getTrack (4).strip;
+            expect (r.enabled[(size_t) StripModule::gateExpander]);
+            expectWithinAbsoluteError (r.gateThresholdDb, -45.5f, 1.0e-4f);
+            expectEquals (r.gateRatio, ChannelStripSettings::gateRatioHigh);
+            expect (r.gateDetectorHighPass);
+            expect (q.getTrack (0).strip == ChannelStripSettings());
+
+            auto root = juce::JSON::parse (text);
+            auto tracksVar = root.getProperty ("tracks", juce::var());
+            auto* tracks = tracksVar.getArray();
+            expect (tracks != nullptr);
+
+            if (tracks != nullptr)
+            {
+                auto stripVar = tracks->getReference (4).getProperty ("strip", juce::var());
+                stripVar.getDynamicObject()->setProperty (juce::Identifier ("gateThresholdDb"), -99.0);
+                stripVar.getDynamicObject()->setProperty (juce::Identifier ("gateRatio"), 9);
+
+                Project limited;
+                expect (projectfile::fromJsonString (juce::JSON::toString (root), folder, limited).ok);
+                expectWithinAbsoluteError (limited.getTrack (4).strip.gateThresholdDb, ChannelStripSettings::gateThresholdMinDb, 1.0e-4f);
+                expectEquals (limited.getTrack (4).strip.gateRatio, ChannelStripSettings::gateRatioHigh);
+            }
+        }
+    }
+};
+
+struct CompressorTests : public juce::UnitTest
+{
+    CompressorTests() : juce::UnitTest ("Compressor", "ts9") {}
+
+    static constexpr double sr = 48000.0;
+
+    static std::vector<float> sine (double freq, double amplitude, int count)
+    {
+        std::vector<float> v ((size_t) count);
+        for (int i = 0; i < count; ++i)
+            v[(size_t) i] = (float) (amplitude * std::sin (2.0 * juce::MathConstants<double>::pi * freq * (double) i / sr));
+        return v;
+    }
+
+    static std::vector<float> join (const std::vector<float>& a, const std::vector<float>& b)
+    {
+        auto v = a;
+        v.insert (v.end(), b.begin(), b.end());
+        return v;
+    }
+
+    static float peakOf (const std::vector<float>& x, int from, int count)
+    {
+        float p = 0.0f;
+        for (int i = from; i < from + count && i < (int) x.size(); ++i)
+            p = std::max (p, std::abs (x[(size_t) i]));
+        return p;
+    }
+
+    static float maxDiff (const std::vector<float>& a, const std::vector<float>& b)
+    {
+        float d = 0.0f;
+        for (size_t i = 0; i < a.size(); ++i)
+            d = std::max (d, std::abs (a[i] - b[i]));
+        return d;
+    }
+
+    struct Settings
+    {
+        float threshold = -18.0f, ratio = 3.0f, attack = 10.0f, release = 150.0f, makeup = 0.0f;
+    };
+
+    static std::vector<float> runMono (std::vector<float> x, Settings s)
+    {
+        Compressor c;
+        c.prepare (sr);
+        c.setParameters (s.threshold, s.ratio, s.attack, s.release, s.makeup);
+        float* channels[1] = { x.data() };
+        c.process (channels, 1, (int) x.size(), true);
+        return x;
+    }
+
+    static ChannelStripSettings compressorOnly (Settings s)
+    {
+        ChannelStripSettings st;
+        st.enabled[(size_t) StripModule::tapeSaturation] = false;
+        st.enabled[(size_t) StripModule::compressor] = true;
+        st.compThresholdDb = s.threshold;
+        st.compRatio = s.ratio;
+        st.compAttackMs = s.attack;
+        st.compReleaseMs = s.release;
+        st.compMakeupDb = s.makeup;
+        return st;
+    }
+
+    void runTest() override
+    {
+        beginTest ("below the threshold the signal passes unchanged, with no latency");
+        {
+            const auto x = sine (1000.0, 0.01, 48000);          // -43 dBFS RMS, threshold -18
+            expectWithinAbsoluteError (maxDiff (runMono (x, {}), x), 0.0f, 0.0f);
+
+            ChannelStrip strip;
+            expectEquals (strip.getLatencySamples(), 0);
+        }
+
+        beginTest ("steady compression: (1 - 1/ratio) of the level over the threshold");
+        {
+            // A 0.5 peak sine is -9.03 dBFS RMS: 8.97 dB over -18 dB; at 4:1 the gain is -0.75 x 8.97 = -6.73 dB.
+            Settings s;
+            s.ratio = 4.0f;
+            s.attack = 1.0f;
+            s.release = 100.0f;
+
+            const auto x = sine (1000.0, 0.5, 96000);
+            const auto y = runMono (x, s);
+            const float gainDb = 20.0f * std::log10 (peakOf (y, 95000, 960) / peakOf (x, 95000, 960));
+            expectWithinAbsoluteError (gainDb, -6.73f, 0.4f);
+        }
+
+        beginTest ("ratio 1:1 does not compress");
+        {
+            Settings s;
+            s.ratio = 1.0f;
+            const auto x = sine (1000.0, 0.5, 48000);
+            expectWithinAbsoluteError (maxDiff (runMono (x, s), x), 0.0f, 1.0e-6f);
+        }
+
+        beginTest ("makeup gain raises the level, from the first sample");
+        {
+            Settings s;
+            s.threshold = 0.0f;
+            s.makeup = 6.0206f;
+            const auto x = sine (1000.0, 0.1, 4800);
+            const auto y = runMono (x, s);
+
+            expectWithinAbsoluteError (peakOf (y, 0, 4800), 0.2f, 1.0e-3f);
+            expectWithinAbsoluteError (y[12] / x[12], 2.0f, 1.0e-3f);          // sample 12 is the sine's peak
+        }
+
+        beginTest ("attack: a short attack grabs the onset sooner than a long one");
+        {
+            Settings fast, slow;
+            fast.ratio = slow.ratio = 4.0f;
+            fast.release = slow.release = 100.0f;
+            fast.attack = 1.0f;
+            slow.attack = 50.0f;
+
+            const auto x = join (std::vector<float> (4800, 0.0f), sine (1000.0, 0.5, 48000));
+            const auto a = runMono (x, fast);
+            const auto b = runMono (x, slow);
+
+            // 20 to 40 ms after the onset
+            expect (peakOf (a, 4800 + 960, 960) < peakOf (b, 4800 + 960, 960) - 0.1f);
+        }
+
+        beginTest ("release: a short release lets the gain come back sooner than a long one");
+        {
+            Settings quick, long_;
+            quick.ratio = long_.ratio = 4.0f;
+            quick.attack = long_.attack = 5.0f;
+            quick.release = 50.0f;
+            long_.release = 500.0f;
+
+            const auto x = join (sine (1000.0, 0.5, 48000), sine (1000.0, 0.01, 48000));   // loud second, then quiet
+            const auto a = runMono (x, quick);
+            const auto b = runMono (x, long_);
+
+            // 200 ms into the quiet part: the gain (the quiet input is far under the threshold) is what is left.
+            const float gainQuick = 20.0f * std::log10 (peakOf (a, 48000 + 9600, 48) / 0.01f);
+            const float gainLong = 20.0f * std::log10 (peakOf (b, 48000 + 9600, 48) / 0.01f);
+            expect (gainQuick > gainLong + 1.5f);
+        }
+
+        beginTest ("program-dependent release: a sustained passage recovers slower than a short burst");
+        {
+            Settings s;
+            s.ratio = 4.0f;
+            s.attack = 5.0f;
+            s.release = 150.0f;
+
+            const int shortBurst = 1440;                        // 30 ms
+            const int longBurst = 72000;                        // 1.5 s
+            const auto quiet = sine (1000.0, 0.01, 48000);
+
+            const auto a = runMono (join (sine (1000.0, 0.5, shortBurst), quiet), s);
+            const auto b = runMono (join (sine (1000.0, 0.5, longBurst), quiet), s);
+
+            // 150 ms after each burst: how many dB of reduction are left.
+            const float leftShort = -20.0f * std::log10 (peakOf (a, shortBurst + 7200, 48) / 0.01f);
+            const float leftLong = -20.0f * std::log10 (peakOf (b, longBurst + 7200, 48) / 0.01f);
+            expect (leftShort < leftLong - 1.0f);
+        }
+
+        beginTest ("stereo: one gain for both channels");
+        {
+            auto left = sine (1000.0, 0.5, 96000);
+            auto right = sine (500.0, 0.05, 96000);
+            const auto leftIn = left, rightIn = right;
+
+            Settings s;
+            s.ratio = 4.0f;
+            s.attack = 1.0f;
+            float* channels[2] = { left.data(), right.data() };
+            Compressor c;
+            c.prepare (sr);
+            c.setParameters (s.threshold, s.ratio, s.attack, s.release, s.makeup);
+            c.process (channels, 2, 96000, true);
+
+            const float gainLeft = peakOf (left, 95000, 960) / peakOf (leftIn, 95000, 960);
+            const float gainRight = peakOf (right, 95000, 960) / peakOf (rightIn, 95000, 960);
+            expect (gainLeft < 0.8f);
+            expectWithinAbsoluteError (gainRight, gainLeft, 0.01f);
+        }
+
+        beginTest ("silence stays silent, even with makeup gain");
+        {
+            Settings s;
+            s.makeup = 12.0f;
+            const auto y = runMono (std::vector<float> (4096, 0.0f), s);
+            expectWithinAbsoluteError (peakOf (y, 0, 4096), 0.0f, 0.0f);
+        }
+
+        beginTest ("switching it off returns to unity and then leaves the signal untouched");
+        {
+            ChannelStrip strip;
+            strip.prepare (sr, 512);
+            Settings s;
+            s.ratio = 8.0f;
+            s.makeup = 6.0f;
+            strip.setSettings (compressorOnly (s));
+
+            for (int block = 0; block < 94; ++block)            // 1 s of a loud sine: compressed, with makeup
+            {
+                juce::AudioBuffer<float> b (1, 512);
+                for (int i = 0; i < 512; ++i)
+                    b.setSample (0, i, (float) (0.5 * std::sin (2.0 * juce::MathConstants<double>::pi * 1000.0 * (double) (block * 512 + i) / sr)));
+                strip.process (b);
+            }
+
+            auto off = compressorOnly (s);
+            off.enabled[(size_t) StripModule::compressor] = false;
+            strip.setSettings (off);
+
+            for (int block = 0; block < 24; ++block)            // the return takes about a tenth of a second
+            {
+                juce::AudioBuffer<float> b (1, 512);
+                for (int i = 0; i < 512; ++i)
+                    b.setSample (0, i, 0.3f);
+                strip.process (b);
+            }
+
+            juce::AudioBuffer<float> last (1, 512);
+            for (int i = 0; i < 512; ++i)
+                last.setSample (0, i, 0.3f);
+            strip.process (last);
+
+            for (int i = 0; i < 512; ++i)
+                expectWithinAbsoluteError (last.getSample (0, i), 0.3f, 0.0f);
+        }
+
+        beginTest ("in the strip: together with the gate, and Bypass all");
+        {
+            ChannelStrip strip;
+            strip.prepare (sr, 512);
+            auto st = compressorOnly ({});
+            st.enabled[(size_t) StripModule::gateExpander] = true;      // a gate and a compressor together
+            st.gateThresholdDb = -60.0f;
+            strip.setSettings (st);
+
+            juce::AudioBuffer<float> b (1, 512);
+            for (int i = 0; i < 512; ++i)
+                b.setSample (0, i, 0.001f);
+            strip.process (b);
+            expectWithinAbsoluteError (b.getSample (0, 511), 0.001f, 1.0e-6f);
+
+            st.bypassAll = true;
+            strip.setSettings (st);
+            juce::AudioBuffer<float> c (1, 64);
+            for (int i = 0; i < 64; ++i)
+                c.setSample (0, i, 0.9f);
+            strip.process (c);
+            expectWithinAbsoluteError (c.getSample (0, 63), 0.9f, 0.0f);
+        }
+
+        beginTest ("the settings are saved per track, limited on load, off in a new track and seen by the fingerprint");
+        {
+            const auto folder = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("ts9_comp_song");
+
+            Project p;
+            expect (! p.getTrack (0).strip.enabled[(size_t) StripModule::compressor]);
+            const auto base = projectfile::fingerprint (p, folder);
+
+            auto& st = p.getTrack (5).strip;
+            st.enabled[(size_t) StripModule::compressor] = true;
+            st.compThresholdDb = -24.5f;
+            st.compRatio = 6.5f;
+            st.compAttackMs = 2.5f;
+            st.compReleaseMs = 320.0f;
+            st.compMakeupDb = 4.5f;
+            expect (projectfile::fingerprint (p, folder) != base);
+
+            const auto text = projectfile::toJsonString (p, folder, 48000.0);
+            Project q;
+            expect (projectfile::fromJsonString (text, folder, q).ok);
+            const auto& r = q.getTrack (5).strip;
+            expect (r.enabled[(size_t) StripModule::compressor]);
+            expectWithinAbsoluteError (r.compThresholdDb, -24.5f, 1.0e-4f);
+            expectWithinAbsoluteError (r.compRatio, 6.5f, 1.0e-4f);
+            expectWithinAbsoluteError (r.compAttackMs, 2.5f, 1.0e-4f);
+            expectWithinAbsoluteError (r.compReleaseMs, 320.0f, 1.0e-3f);
+            expectWithinAbsoluteError (r.compMakeupDb, 4.5f, 1.0e-4f);
+            expect (q.getTrack (0).strip == ChannelStripSettings());
+
+            auto root = juce::JSON::parse (text);
+            auto tracksVar = root.getProperty ("tracks", juce::var());
+            auto* tracks = tracksVar.getArray();
+            expect (tracks != nullptr);
+
+            if (tracks != nullptr)
+            {
+                auto stripVar = tracks->getReference (5).getProperty ("strip", juce::var());
+                stripVar.getDynamicObject()->setProperty (juce::Identifier ("compRatio"), 99.0);
+                stripVar.getDynamicObject()->setProperty (juce::Identifier ("compAttackMs"), 0.0);
+                stripVar.getDynamicObject()->setProperty (juce::Identifier ("compReleaseMs"), 5000.0);
+                stripVar.getDynamicObject()->setProperty (juce::Identifier ("compMakeupDb"), -3.0);
+
+                Project limited;
+                expect (projectfile::fromJsonString (juce::JSON::toString (root), folder, limited).ok);
+                const auto& l = limited.getTrack (5).strip;
+                expectWithinAbsoluteError (l.compRatio, ChannelStripSettings::compRatioMax, 1.0e-4f);
+                expectWithinAbsoluteError (l.compAttackMs, ChannelStripSettings::compAttackMinMs, 1.0e-4f);
+                expectWithinAbsoluteError (l.compReleaseMs, ChannelStripSettings::compReleaseMaxMs, 1.0e-3f);
+                expectWithinAbsoluteError (l.compMakeupDb, ChannelStripSettings::compMakeupMinDb, 1.0e-4f);
+            }
+        }
+    }
+};
+
+struct StripMeterTests : public juce::UnitTest
+{
+    StripMeterTests() : juce::UnitTest ("Strip gain reduction meters", "ts9") {}
+
+    static constexpr double sr = 48000.0;
+
+    static float sineSample (double freq, double amplitude, int index)
+    {
+        return (float) (amplitude * std::sin (2.0 * juce::MathConstants<double>::pi * freq * (double) index / sr));
+    }
+
+    void runTest() override
+    {
+        beginTest ("the gate reports its gain in dB: 0 when open, the expansion when closed");
+        {
+            GateExpander g;
+            g.prepare (sr);
+            g.setParameters (-32.0f, ChannelStripSettings::gateRatioMid, false);
+            expectWithinAbsoluteError ((float) g.getGainDb(), 0.0f, 0.0f);
+
+            std::vector<float> quiet (24000, 0.001f);                // -60 dBFS, 28 dB under the threshold: -28 dB at 2:1
+            float* ch[1] = { quiet.data() };
+            g.process (ch, 1, 24000, true);
+            expectWithinAbsoluteError ((float) g.getGainDb(), -28.0f, 1.0f);
+        }
+
+        beginTest ("the compressor reports its gain reduction in dB (no makeup in it)");
+        {
+            Compressor c;
+            c.prepare (sr);
+            c.setParameters (-18.0f, 4.0f, 1.0f, 100.0f, 6.0f);
+            expectWithinAbsoluteError ((float) c.getReductionDb(), 0.0f, 0.0f);
+
+            std::vector<float> loud (96000);
+            for (int i = 0; i < 96000; ++i)
+                loud[(size_t) i] = sineSample (1000.0, 0.5, i);
+
+            float* ch[1] = { loud.data() };
+            c.process (ch, 1, 96000, true);
+            expectWithinAbsoluteError ((float) c.getReductionDb(), -6.73f, 0.5f);      // as in the steady compression test
+        }
+
+        beginTest ("the strip: both meters, off when the module is off, bypassed or cleared");
+        {
+            ChannelStrip strip;
+            strip.prepare (sr, 512);
+            expectWithinAbsoluteError (strip.getGateReductionDb(), 0.0f, 0.0f);
+            expectWithinAbsoluteError (strip.getCompressorReductionDb(), 0.0f, 0.0f);
+
+            ChannelStripSettings s;
+            s.enabled[(size_t) StripModule::tapeSaturation] = false;
+            s.enabled[(size_t) StripModule::gateExpander] = true;
+            s.enabled[(size_t) StripModule::compressor] = true;
+            strip.setSettings (s);
+
+            for (int block = 0; block < 60; ++block)                // 0.64 s of -60 dBFS: the gate closes
+            {
+                juce::AudioBuffer<float> b (1, 512);
+                for (int i = 0; i < 512; ++i)
+                    b.setSample (0, i, 0.001f);
+                strip.process (b);
+            }
+
+            expect (strip.getGateReductionDb() < -20.0f);
+            expect (strip.getGateReductionDb() > -35.0f);
+            expectWithinAbsoluteError (strip.getCompressorReductionDb(), 0.0f, 0.0f);
+
+            for (int block = 0; block < 188; ++block)               // 2 s of a loud sine: the gate opens, the compressor works
+            {
+                juce::AudioBuffer<float> b (1, 512);
+                for (int i = 0; i < 512; ++i)
+                    b.setSample (0, i, sineSample (1000.0, 0.5, block * 512 + i));
+                strip.process (b);
+            }
+
+            expectWithinAbsoluteError (strip.getGateReductionDb(), 0.0f, 0.0f);
+            expect (strip.getCompressorReductionDb() < -4.5f);      // 3:1, about 9 dB over the threshold: about -6 dB
+            expect (strip.getCompressorReductionDb() > -7.5f);
+
+            auto off = s;
+            off.enabled[(size_t) StripModule::compressor] = false;
+            strip.setSettings (off);
+            juce::AudioBuffer<float> b (1, 64);
+            for (int i = 0; i < 64; ++i)
+                b.setSample (0, i, 0.5f);
+            strip.process (b);
+            expectWithinAbsoluteError (strip.getCompressorReductionDb(), 0.0f, 0.0f);
+
+            strip.setSettings (s);
+            strip.process (b);
+            auto bypassed = s;
+            bypassed.bypassAll = true;
+            strip.setSettings (bypassed);
+            strip.process (b);
+            expectWithinAbsoluteError (strip.getCompressorReductionDb(), 0.0f, 0.0f);
+            expectWithinAbsoluteError (strip.getGateReductionDb(), 0.0f, 0.0f);
+
+            strip.setSettings (s);
+            for (int block = 0; block < 60; ++block)
+            {
+                juce::AudioBuffer<float> quiet (1, 512);
+                for (int i = 0; i < 512; ++i)
+                    quiet.setSample (0, i, 0.001f);
+                strip.process (quiet);
+            }
+
+            expect (strip.getGateReductionDb() < -20.0f);
+            strip.clearReductionMeters();
+            expectWithinAbsoluteError (strip.getGateReductionDb(), 0.0f, 0.0f);
+        }
+
+        beginTest ("the engine: the selected track's meters read the strip, and 0 when the track is not running");
+        {
+            InternalTransport tm;
+            CaptureEngine cap;
+            PlaybackEngine pb (tm);
+            pb.prepare (2, 48000.0, 512);
+
+            ChannelStripSettings s;
+            s.enabled[(size_t) StripModule::tapeSaturation] = false;
+            s.enabled[(size_t) StripModule::gateExpander] = true;
+            pb.setStripSettings (0, s);
+
+            std::vector<float> in0 (512, 0.001f), in1 (512, 0.001f), o0 (512), o1 (512);
+            const float* ins[2] = { in0.data(), in1.data() };
+            float* outs[2] = { o0.data(), o1.data() };
+
+            for (int block = 0; block < 70; ++block)                // monitoring on: the input goes through the strip
+                pb.process (ins, 2, outs, 2, 512, 0, false, true, cap);
+
+            expect (pb.getGateReductionDb (0) < -20.0f);
+            expectWithinAbsoluteError (pb.getCompressorReductionDb (0), 0.0f, 0.0f);
+            expectWithinAbsoluteError (pb.getGateReductionDb (99), 0.0f, 0.0f);          // no such track
+            expectWithinAbsoluteError (pb.getCompressorReductionDb (-1), 0.0f, 0.0f);
+
+            pb.process (ins, 2, outs, 2, 512, 0, false, false, cap);                    // monitoring off: fades out
+            pb.process (ins, 2, outs, 2, 512, 0, false, false, cap);                    // nothing left to run
+            expectWithinAbsoluteError (pb.getGateReductionDb (0), 0.0f, 0.0f);
+
+            pb.shutdown();
+        }
+    }
+};
+
+struct FiveBandEqTests : public juce::UnitTest
+{
+    FiveBandEqTests() : juce::UnitTest ("5 Band EQ", "ts9") {}
+
+    static constexpr double sr = 48000.0;
+    using Bands = std::array<float, 4>;
+
+    static std::vector<float> sine (double freq, double amplitude, int count)
+    {
+        std::vector<float> v ((size_t) count);
+        for (int i = 0; i < count; ++i)
+            v[(size_t) i] = (float) (amplitude * std::sin (2.0 * juce::MathConstants<double>::pi * freq * (double) i / sr));
+        return v;
+    }
+
+    static double rms (const std::vector<float>& x, int from)
+    {
+        double sum = 0.0;
+        for (size_t i = (size_t) from; i < x.size(); ++i)
+            sum += (double) x[i] * (double) x[i];
+        return std::sqrt (sum / (double) (x.size() - (size_t) from));
+    }
+
+    /** The level change in dB the EQ gives a sine of this frequency (2 s through the filter, the last second measured). */
+    static double responseDb (bool highPass, Bands freqs, Bands gains, double freq)
+    {
+        auto x = sine (freq, 0.1, 96000);
+        const auto original = x;
+
+        FiveBandEq eq;
+        eq.prepare (sr);
+        eq.setParameters (highPass, freqs, gains);
+        float* channels[1] = { x.data() };
+        eq.process (channels, 1, (int) x.size(), true);
+
+        return 20.0 * std::log10 (rms (x, 48000) / rms (original, 48000));
+    }
+
+    static const Bands& defaultFreqs() { return ChannelStripSettings::eqFreqDefaultHz; }
+
+    void runTest() override
+    {
+        const Bands flat { 0.0f, 0.0f, 0.0f, 0.0f };
+
+        beginTest ("flat, with the high-pass off, the signal is not touched at all");
+        {
+            auto x = sine (1000.0, 0.5, 9600);
+            const auto original = x;
+
+            FiveBandEq eq;
+            eq.prepare (sr);
+            eq.setParameters (false, defaultFreqs(), flat);
+            float* channels[1] = { x.data() };
+            eq.process (channels, 1, (int) x.size(), true);
+
+            expect (x == original);
+        }
+
+        beginTest ("a bell reaches its full gain at its frequency and leaves the far ends alone");
+        {
+            Bands freqs = defaultFreqs();
+            freqs[1] = 400.0f;
+            Bands boost = flat;
+            boost[1] = 12.0f;
+
+            expectWithinAbsoluteError ((float) responseDb (false, freqs, boost, 400.0), 12.0f, 0.3f);
+            expectWithinAbsoluteError ((float) responseDb (false, freqs, boost, 10000.0), 0.0f, 0.1f);
+
+            Bands cutFreqs = defaultFreqs();
+            cutFreqs[2] = 2500.0f;
+            Bands cut = flat;
+            cut[2] = -12.0f;
+
+            expectWithinAbsoluteError ((float) responseDb (false, cutFreqs, cut, 2500.0), -12.0f, 0.3f);
+            expectWithinAbsoluteError ((float) responseDb (false, cutFreqs, cut, 100.0), 0.0f, 0.1f);
+        }
+
+        beginTest ("the low shelf lifts everything under its frequency");
+        {
+            Bands freqs = defaultFreqs();
+            freqs[0] = 120.0f;
+            Bands boost = flat;
+            boost[0] = 12.0f;
+
+            const float low = (float) responseDb (false, freqs, boost, 40.0);
+            expect (low > 11.5f && low < 13.5f);                     // Q = 1 overshoots the 12 dB by a little
+            expectWithinAbsoluteError ((float) responseDb (false, freqs, boost, 120.0), 6.0f, 0.5f);
+            expectWithinAbsoluteError ((float) responseDb (false, freqs, boost, 3000.0), 0.0f, 0.1f);
+        }
+
+        beginTest ("the high shelf lifts everything over its frequency");
+        {
+            Bands freqs = defaultFreqs();
+            freqs[3] = 8000.0f;
+            Bands boost = flat;
+            boost[3] = 12.0f;
+
+            const float high = (float) responseDb (false, freqs, boost, 16000.0);
+            expect (high > 11.5f && high < 13.5f);
+            expectWithinAbsoluteError ((float) responseDb (false, freqs, boost, 8000.0), 6.0f, 0.5f);
+            expectWithinAbsoluteError ((float) responseDb (false, freqs, boost, 100.0), 0.0f, 0.1f);
+        }
+
+        beginTest ("the high-pass: 80 Hz is 3 dB down, 12 dB per octave under it");
+        {
+            expectWithinAbsoluteError ((float) responseDb (true, defaultFreqs(), flat, 80.0), -3.0f, 0.4f);
+            expectWithinAbsoluteError ((float) responseDb (true, defaultFreqs(), flat, 40.0), -12.3f, 0.7f);
+            expectWithinAbsoluteError ((float) responseDb (true, defaultFreqs(), flat, 1000.0), 0.0f, 0.1f);
+            expectWithinAbsoluteError ((float) responseDb (false, defaultFreqs(), flat, 40.0), 0.0f, 0.001f);
+        }
+
+        beginTest ("no latency: an impulse comes out at its own sample");
+        {
+            Bands freqs = defaultFreqs();
+            freqs[1] = 1000.0f;
+            Bands boost = flat;
+            boost[1] = 12.0f;
+
+            std::vector<float> x (2000, 0.0f);
+            x[1000] = 0.1f;
+            FiveBandEq eq;
+            eq.prepare (sr);
+            eq.setParameters (false, freqs, boost);
+            float* channels[1] = { x.data() };
+            eq.process (channels, 1, 2000, true);
+
+            expect (x[1000] > 0.11f);
+            expectWithinAbsoluteError (x[999], 0.0f, 0.0f);       // nothing before it
+
+            ChannelStrip strip;
+            expectEquals (strip.getLatencySamples(), 0);
+        }
+
+        beginTest ("stereo: the channels are filtered independently");
+        {
+            Bands freqs = defaultFreqs();
+            Bands boost = flat;
+            boost[1] = 9.0f;
+            const auto in = sine (400.0, 0.1, 24000);
+
+            auto left = in, right = std::vector<float> (in.size(), 0.0f), mono = in;
+            float* both[2] = { left.data(), right.data() };
+            float* one[1] = { mono.data() };
+
+            FiveBandEq a, b;
+            a.prepare (sr);
+            b.prepare (sr);
+            a.setParameters (true, freqs, boost);
+            b.setParameters (true, freqs, boost);
+            a.process (both, 2, (int) in.size(), true);
+            b.process (one, 1, (int) in.size(), true);
+
+            float diff = 0.0f, rightPeak = 0.0f;
+            for (size_t i = 0; i < in.size(); ++i)
+            {
+                diff = std::max (diff, std::abs (left[i] - mono[i]));
+                rightPeak = std::max (rightPeak, std::abs (right[i]));
+            }
+
+            expectWithinAbsoluteError (diff, 0.0f, 1.0e-6f);
+            expectWithinAbsoluteError (rightPeak, 0.0f, 0.0f);
+        }
+
+        beginTest ("a gain change is smoothed and then reaches the new setting");
+        {
+            Bands freqs = defaultFreqs();
+            Bands boost = flat;
+            boost[1] = 12.0f;
+            const int total = 96000;
+            const auto in = sine (400.0, 0.1, total);
+
+            auto changing = in;
+            FiveBandEq eq;
+            eq.prepare (sr);
+            eq.setParameters (false, freqs, flat);
+            float* first[1] = { changing.data() };
+            eq.process (first, 1, 4800, true);
+            eq.setParameters (false, freqs, boost);
+            float* second[1] = { changing.data() + 4800 };
+            eq.process (second, 1, total - 4800, true);
+
+            auto fresh = in;
+            FiveBandEq other;
+            other.prepare (sr);
+            other.setParameters (false, freqs, boost);
+            float* all[1] = { fresh.data() };
+            other.process (all, 1, total, true);
+
+            float diff = 0.0f;
+            for (int i = total - 1000; i < total; ++i)
+                diff = std::max (diff, std::abs (changing[(size_t) i] - fresh[(size_t) i]));
+
+            expectWithinAbsoluteError (diff, 0.0f, 1.0e-4f);
+        }
+
+        beginTest ("in the strip: on by default and flat, switching off, and the changes are heard");
+        {
+            ChannelStripSettings s;
+            s.enabled[(size_t) StripModule::tapeSaturation] = false;
+            expect (s.enabled[(size_t) StripModule::eq]);              // a flat EQ is on in a new track
+
+            const auto blockSamples = 512;
+            const auto in = sine (400.0, 0.05, blockSamples * 140);
+
+            const auto runBlocks = [&] (ChannelStrip& strip, int firstBlock, int numBlocks)
+            {
+                juce::AudioBuffer<float> out (1, blockSamples);
+                for (int block = firstBlock; block < firstBlock + numBlocks; ++block)
+                {
+                    for (int i = 0; i < blockSamples; ++i)
+                        out.setSample (0, i, in[(size_t) (block * blockSamples + i)]);
+                    strip.process (out);
+                }
+                return out;
+            };
+
+            ChannelStrip flatStrip;
+            flatStrip.prepare (sr, blockSamples);
+            flatStrip.setSettings (s);
+            const auto flatOut = runBlocks (flatStrip, 0, 3);
+            float flatDiff = 0.0f;
+            for (int i = 0; i < blockSamples; ++i)
+                flatDiff = std::max (flatDiff, std::abs (flatOut.getSample (0, i) - in[(size_t) (2 * blockSamples + i)]));
+            expectWithinAbsoluteError (flatDiff, 0.0f, 0.0f);
+
+            auto boosted = s;
+            boosted.eqFreqHz[1] = 400.0f;
+            boosted.eqGainDb[1] = 12.0f;
+            ChannelStrip strip;
+            strip.prepare (sr, blockSamples);
+            strip.setSettings (boosted);
+            const auto heard = runBlocks (strip, 0, 90);               // about one second
+            expect (heard.getMagnitude (0, 0, blockSamples) > 0.18f);     // 0.05 x 12 dB = 0.199
+            expect (heard.getMagnitude (0, 0, blockSamples) < 0.22f);
+
+            strip.setSettings (s);                                      // the band back to 0 dB: it glides there (about 0.2 s)
+            const auto back = runBlocks (strip, 90, 40);
+            expectWithinAbsoluteError (back.getMagnitude (0, 0, blockSamples), 0.05f, 0.002f);
+
+            boosted.enabled[(size_t) StripModule::eq] = false;          // switched off: a fade, then untouched
+            strip.setSettings (boosted);
+            runBlocks (strip, 0, 5);
+            const auto off = runBlocks (strip, 5, 1);
+            float offDiff = 0.0f;
+            for (int i = 0; i < blockSamples; ++i)
+                offDiff = std::max (offDiff, std::abs (off.getSample (0, i) - in[(size_t) (5 * blockSamples + i)]));
+            expectWithinAbsoluteError (offDiff, 0.0f, 0.0f);
+        }
+
+        beginTest ("the settings are saved per track, limited to each band's range, flat by default, seen by the fingerprint");
+        {
+            const auto folder = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("ts9_eq_song");
+
+            Project p;
+            expect (! p.getTrack (0).strip.eqHighPass);
+            const auto base = projectfile::fingerprint (p, folder);
+
+            auto& st = p.getTrack (6).strip;
+            st.eqHighPass = true;
+            st.eqFreqHz = { 120.0f, 800.0f, 3200.0f, 9000.0f };
+            st.eqGainDb = { 3.0f, -4.5f, 6.0f, -2.5f };
+            expect (projectfile::fingerprint (p, folder) != base);
+
+            const auto text = projectfile::toJsonString (p, folder, 48000.0);
+            Project q;
+            expect (projectfile::fromJsonString (text, folder, q).ok);
+            const auto& r = q.getTrack (6).strip;
+            expect (r.eqHighPass);
+
+            for (size_t i = 0; i < 4; ++i)
+            {
+                expectWithinAbsoluteError (r.eqFreqHz[i], st.eqFreqHz[i], 1.0e-2f);
+                expectWithinAbsoluteError (r.eqGainDb[i], st.eqGainDb[i], 1.0e-4f);
+            }
+
+            expect (q.getTrack (0).strip == ChannelStripSettings());
+
+            auto root = juce::JSON::parse (text);
+            auto tracksVar = root.getProperty ("tracks", juce::var());
+            auto* tracks = tracksVar.getArray();
+            expect (tracks != nullptr);
+
+            if (tracks != nullptr)
+            {
+                auto stripVar = tracks->getReference (6).getProperty ("strip", juce::var());
+                stripVar.getDynamicObject()->setProperty (juce::Identifier ("eqFreqHz0"), 5000.0);
+                stripVar.getDynamicObject()->setProperty (juce::Identifier ("eqFreqHz3"), 100.0);
+                stripVar.getDynamicObject()->setProperty (juce::Identifier ("eqGainDb1"), 40.0);
+                stripVar.getDynamicObject()->setProperty (juce::Identifier ("eqGainDb2"), -40.0);
+
+                Project limited;
+                expect (projectfile::fromJsonString (juce::JSON::toString (root), folder, limited).ok);
+                const auto& l = limited.getTrack (6).strip;
+                expectWithinAbsoluteError (l.eqFreqHz[0], ChannelStripSettings::eqFreqMaxHz[0], 1.0e-3f);
+                expectWithinAbsoluteError (l.eqFreqHz[3], ChannelStripSettings::eqFreqMinHz[3], 1.0e-3f);
+                expectWithinAbsoluteError (l.eqGainDb[1], ChannelStripSettings::eqGainMaxDb, 1.0e-4f);
+                expectWithinAbsoluteError (l.eqGainDb[2], ChannelStripSettings::eqGainMinDb, 1.0e-4f);
+            }
+        }
+    }
+};
+
+struct LimiterTests : public juce::UnitTest
+{
+    LimiterTests() : juce::UnitTest ("Limiter", "ts9") {}
+
+    static constexpr double sr = 48000.0;
+
+    static std::vector<float> sine (double freq, double amplitude, int count)
+    {
+        std::vector<float> v ((size_t) count);
+        for (int i = 0; i < count; ++i)
+            v[(size_t) i] = (float) (amplitude * std::sin (2.0 * juce::MathConstants<double>::pi * freq * (double) i / sr));
+        return v;
+    }
+
+    static float peakOf (const std::vector<float>& x, int from = 0)
+    {
+        float p = 0.0f;
+        for (size_t i = (size_t) from; i < x.size(); ++i)
+            p = std::max (p, std::abs (x[i]));
+        return p;
+    }
+
+    static float ceilingLinear (int index)
+    {
+        return std::pow (10.0f, ChannelStripSettings::limiterCeilingDb[(size_t) index] / 20.0f);
+    }
+
+    static std::vector<float> runMono (std::vector<float> x, int ceiling)
+    {
+        Limiter l;
+        l.prepare (sr);
+        l.setCeiling (ceiling);
+        float* channels[1] = { x.data() };
+        l.process (channels, 1, (int) x.size(), true);
+        return x;
+    }
+
+    void runTest() override
+    {
+        beginTest ("the three ceilings are -6, -3 and -1 dBFS, with -3 as the default");
+        {
+            expectWithinAbsoluteError ((float) Limiter::ceilingDb (0), -6.0f, 1.0e-6f);
+            expectWithinAbsoluteError ((float) Limiter::ceilingDb (1), -3.0f, 1.0e-6f);
+            expectWithinAbsoluteError ((float) Limiter::ceilingDb (2), -1.0f, 1.0e-6f);
+            expectEquals (ChannelStripSettings().limiterCeiling, 1);
+            expect (! ChannelStripSettings().enabled[(size_t) StripModule::limiter]);     // off in a new track
+        }
+
+        beginTest ("below the ceiling the signal passes unchanged");
+        {
+            const auto x = sine (1000.0, 0.4, 9600);        // -8 dBFS, under all three ceilings
+
+            for (int ceiling = 0; ceiling < 3; ++ceiling)
+            {
+                const auto y = runMono (x, ceiling);
+                expect (y == x);
+            }
+        }
+
+        beginTest ("brickwall: nothing passes the ceiling, and the peaks end up at the ceiling");
+        {
+            const auto x = sine (1000.0, 1.0, 48000);
+
+            for (int ceiling = 0; ceiling < 3; ++ceiling)
+            {
+                const auto y = runMono (x, ceiling);
+                expect (peakOf (y) <= ceilingLinear (ceiling) + 1.0e-6f);
+                expect (peakOf (y, 24000) > 0.95f * ceilingLinear (ceiling));
+            }
+        }
+
+        beginTest ("a single sharp peak is caught at its own sample, and the gain then comes back");
+        {
+            auto x = sine (1000.0, 0.2, 192000);            // 4 s of a quiet sine
+            x[1000] = 1.0f;
+            x[1001] = -1.0f;
+            x[1002] = 0.9f;
+
+            const auto y = runMono (x, 1);
+            expect (peakOf (y) <= ceilingLinear (1) + 1.0e-6f);
+            expect (std::abs (y[1000]) <= ceilingLinear (1) + 1.0e-6f);
+            expect (std::abs (y[1001]) <= ceilingLinear (1) + 1.0e-6f);
+
+            // 3 s later the release is long over: the signal is bit-exact again.
+            float diff = 0.0f;
+            for (size_t i = 150000; i < x.size(); ++i)
+                diff = std::max (diff, std::abs (x[i] - y[i]));
+            expectWithinAbsoluteError (diff, 0.0f, 0.0f);
+        }
+
+        beginTest ("no latency: the first sample is limited at once, nothing comes before it");
+        {
+            std::vector<float> x (64, 0.0f);
+            x[0] = 1.0f;
+            const auto y = runMono (x, 1);
+
+            expectWithinAbsoluteError (y[0], ceilingLinear (1), 1.0e-6f);
+            expectWithinAbsoluteError (peakOf (std::vector<float> (y.begin() + 1, y.end())), 0.0f, 0.0f);
+
+            ChannelStrip strip;
+            expectEquals (strip.getLatencySamples(), 0);
+        }
+
+        beginTest ("stereo: one gain for both channels, the ceiling holds on both");
+        {
+            auto left = sine (1000.0, 1.0, 48000);
+            auto right = sine (500.0, 0.2, 48000);
+            const auto rightIn = right;
+
+            float* channels[2] = { left.data(), right.data() };
+            Limiter l;
+            l.prepare (sr);
+            l.setCeiling (1);
+            l.process (channels, 2, 48000, true);
+
+            expect (peakOf (left) <= ceilingLinear (1) + 1.0e-6f);
+            expect (peakOf (right) < peakOf (rightIn));             // the quiet side is turned down with the loud one
+            expect (peakOf (right) > 0.1f);
+        }
+
+        beginTest ("the meter reads the gain in dB");
+        {
+            for (int ceiling = 0; ceiling < 3; ++ceiling)
+            {
+                auto x = sine (1000.0, 1.0, 48000);
+                Limiter l;
+                l.prepare (sr);
+                l.setCeiling (ceiling);
+                float* channels[1] = { x.data() };
+
+                expectWithinAbsoluteError ((float) l.getGainDb(), 0.0f, 0.0f);
+                l.process (channels, 1, 48000, true);
+                expectWithinAbsoluteError ((float) l.getGainDb(), (float) Limiter::ceilingDb (ceiling), 0.3f);
+            }
+        }
+
+        beginTest ("in the strip: the switch, the meter, the release when switched off, and Bypass all");
+        {
+            ChannelStrip strip;
+            strip.prepare (sr, 512);
+            ChannelStripSettings s;
+            s.enabled[(size_t) StripModule::tapeSaturation] = false;
+            s.enabled[(size_t) StripModule::limiter] = true;
+            s.limiterCeiling = 1;
+            strip.setSettings (s);
+
+            const auto in = sine (1000.0, 1.0, 512 * 200);
+            const auto run = [&] (int firstBlock, int numBlocks)
+            {
+                juce::AudioBuffer<float> b (1, 512);
+                for (int block = firstBlock; block < firstBlock + numBlocks; ++block)
+                {
+                    for (int i = 0; i < 512; ++i)
+                        b.setSample (0, i, in[(size_t) (block * 512 + i)]);
+                    strip.process (b);
+                }
+                return b;
+            };
+
+            const auto limited = run (0, 20);
+            expect (limited.getMagnitude (0, 0, 512) <= ceilingLinear (1) + 1.0e-6f);
+            expectWithinAbsoluteError (strip.getLimiterReductionDb(), -3.0f, 0.3f);
+
+            auto off = s;
+            off.enabled[(size_t) StripModule::limiter] = false;
+            strip.setSettings (off);
+            expectWithinAbsoluteError (strip.getLimiterReductionDb(), -3.0f, 0.3f);      // the meter updates with the next block
+            run (20, 1);
+            expectWithinAbsoluteError (strip.getLimiterReductionDb(), 0.0f, 0.0f);
+
+            run (21, 80);                                           // 0.85 s: the release (60 ms) is long over, the gain is unity
+            const auto unlimited = run (101, 1);
+            expectWithinAbsoluteError (unlimited.getMagnitude (0, 0, 512), 1.0f, 1.0e-4f);
+
+            strip.setSettings (s);
+            run (102, 10);
+            expect (strip.getLimiterReductionDb() < -2.0f);
+            auto bypassed = s;
+            bypassed.bypassAll = true;
+            strip.setSettings (bypassed);
+            const auto passed = run (112, 1);
+            expectWithinAbsoluteError (passed.getMagnitude (0, 0, 512), 1.0f, 1.0e-4f);
+            expectWithinAbsoluteError (strip.getLimiterReductionDb(), 0.0f, 0.0f);
+        }
+
+        beginTest ("the engine reads the track's limiter meter");
+        {
+            InternalTransport tm;
+            CaptureEngine cap;
+            PlaybackEngine pb (tm);
+            pb.prepare (2, 48000.0, 512);
+
+            ChannelStripSettings s;
+            s.enabled[(size_t) StripModule::tapeSaturation] = false;
+            s.enabled[(size_t) StripModule::limiter] = true;
+            s.limiterCeiling = 0;
+            pb.setStripSettings (0, s);
+
+            std::vector<float> in0 (512, 0.9f), in1 (512, 0.9f), o0 (512), o1 (512);
+            const float* ins[2] = { in0.data(), in1.data() };
+            float* outs[2] = { o0.data(), o1.data() };
+
+            for (int block = 0; block < 20; ++block)
+                pb.process (ins, 2, outs, 2, 512, 0, false, true, cap);
+
+            expectWithinAbsoluteError (pb.getLimiterReductionDb (0), -5.08f, 0.3f);      // 0.9 down to -6 dBFS (0.501): -5.08 dB
+            expectWithinAbsoluteError (pb.getLimiterReductionDb (99), 0.0f, 0.0f);
+
+            pb.process (ins, 2, outs, 2, 512, 0, false, false, cap);
+            pb.process (ins, 2, outs, 2, 512, 0, false, false, cap);
+            expectWithinAbsoluteError (pb.getLimiterReductionDb (0), 0.0f, 0.0f);
+
+            pb.shutdown();
+        }
+
+        beginTest ("the ceiling is saved per track and limited on load, and the fingerprint sees it");
+        {
+            const auto folder = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("ts9_limiter_song");
+
+            Project p;
+            const auto base = projectfile::fingerprint (p, folder);
+
+            auto& st = p.getTrack (7).strip;
+            st.enabled[(size_t) StripModule::limiter] = true;
+            st.limiterCeiling = 2;
+            expect (projectfile::fingerprint (p, folder) != base);
+
+            const auto text = projectfile::toJsonString (p, folder, 48000.0);
+            Project q;
+            expect (projectfile::fromJsonString (text, folder, q).ok);
+            expect (q.getTrack (7).strip.enabled[(size_t) StripModule::limiter]);
+            expectEquals (q.getTrack (7).strip.limiterCeiling, 2);
+            expect (q.getTrack (0).strip == ChannelStripSettings());
+
+            auto root = juce::JSON::parse (text);
+            auto tracksVar = root.getProperty ("tracks", juce::var());
+            auto* tracks = tracksVar.getArray();
+            expect (tracks != nullptr);
+
+            if (tracks != nullptr)
+            {
+                auto stripVar = tracks->getReference (7).getProperty ("strip", juce::var());
+                stripVar.getDynamicObject()->setProperty (juce::Identifier ("limiterCeiling"), 9);
+
+                Project high;
+                expect (projectfile::fromJsonString (juce::JSON::toString (root), folder, high).ok);
+                expectEquals (high.getTrack (7).strip.limiterCeiling, 2);
+
+                stripVar.getDynamicObject()->setProperty (juce::Identifier ("limiterCeiling"), -4);
+                Project low;
+                expect (projectfile::fromJsonString (juce::JSON::toString (root), folder, low).ok);
+                expectEquals (low.getTrack (7).strip.limiterCeiling, 0);
+            }
+        }
+    }
+};
+
 static RecordSafetyTests recordSafetyTests;
 static SetupCheckTests setupCheckTests;
 static AppSettingsTests appSettingsTests;
@@ -3263,6 +5033,13 @@ static TempoTests tempoTests;
 static ViewMathTests viewMathTests;
 static ProjectTests projectTests;
 static StripAndTransportTests stripAndTransportTests;
+static TapeSaturationTests tapeSaturationTests;
+static GainModuleTests gainModuleTests;
+static GateExpanderTests gateExpanderTests;
+static CompressorTests compressorTests;
+static StripMeterTests stripMeterTests;
+static FiveBandEqTests fiveBandEqTests;
+static LimiterTests limiterTests;
 static CaptureTests captureTests;
 static PlaybackTests playbackTests;
 static WaveformPeaksTests waveformPeaksTests;
