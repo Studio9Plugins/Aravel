@@ -18,6 +18,13 @@ struct TrackLayout
     bool isMain;            // the main mix: recorded when armed, never played back
 };
 
+/** Does Main's listening pair (the two USB output channels from `pairFirstChannel`, -1 = none) use any of the USB
+    output channels of a track (`firstOut`, `numChannels`; firstOut < 0 = the track has none)? */
+inline bool mainPairUsesOutputs (int pairFirstChannel, int firstOut, int numChannels) noexcept
+{
+    return pairFirstChannel >= 0 && firstOut >= 0 && firstOut < pairFirstChannel + 2 && firstOut + numChannels > pairFirstChannel;
+}
+
 /** The USB layout of one mixer model. The Main track is always the last track and has no USB output of its own.
 
     Model 12: 12 in / 10 out. Tracks 1-6 mono, 7/8 and 9/10 stereo, Main 11/12.
@@ -36,7 +43,7 @@ struct DeviceProfile
     static constexpr int maxUsbInputs = 24;
     static constexpr int maxUsbOutputs = 22;
     static constexpr int maxTracks = 18;
-    static constexpr int maxMainOutputChoices = 6;   // none + up to 5 stereo pairs (Model 24)
+    static constexpr int maxMainOutputChoices = 12;  // none + up to 11 stereo pairs (Model 24: 1/2 ... 21/22)
 
     int mainTrackIndex() const noexcept      { return numTracks - 1; }
     int numPlayableTracks() const noexcept   { return numTracks - 1; }
@@ -46,11 +53,12 @@ struct DeviceProfile
     /** "Track 1" .. "Track 9/10", "Main". */
     juce::String getDefaultTrackName (int index) const;
 
-    /** Where Main can be listened to: choice 0 = none, then each stereo track's USB return in track order
-        (Model 12: 7/8, 9/10). */
+    /** Where Main can be listened to: choice 0 = none, then every stereo pair of the model's USB outputs, in order
+        (Model 12: 1/2, 3/4, 5/6, 7/8, 9/10; Model 16: 1/2 ... 13/14; Model 24: 1/2 ... 21/22). The tracks that use a
+        channel of that pair are switched off while Main plays there (see mainPairUsesOutputs). */
     int getNumMainOutputChoices() const;
     int getMainOutputChannel (int choice) const;       // first USB output channel, -1 = none
-    juce::String getMainOutputLabel (int choice) const; // "None", "USB 7/8" ...
+    juce::String getMainOutputLabel (int choice) const; // "None", "USB 1/2", "USB 3/4" ...
     int clampMainOutputChoice (int choice) const;
 
     /** Can this track be used with an audio interface that has `activeInputs` USB inputs and `activeOutputs` USB

@@ -8,7 +8,7 @@ A deliberately small, DAW-less multitrack recorder and editor for the **TASCAM M
 
 Aravel records the mixer's USB channels to tracks, plays them back into the mixer's channel strips, and (planned) can follow the unit's own transport. It is meant as an improved, extended take on the onboard SD card recorder, without the setup of a full DAW.
 
-> **Status: version 0.0.38.** A working recorder and editor prototype: it records armed tracks to disk (crash-safe, with a live waveform), plays clips back to the mixer, and edits clips (move, trim, split, copy, paste, duplicate, fades, delete, undo/redo). Recording now follows the Model 12's real channel format (6 mono, 2 stereo pairs, Main); projects are saved in a project folder (0.0.21); the five channel strip modules, Tape Saturation (0.0.32), Gain (0.0.33: Clip Gain and Phase Invert), Gate/Expander (0.0.34), Compressor (0.0.35, gain reduction meters and a scrolling strip panel in 0.0.36) the 5 Band EQ (0.0.37) and the Limiter (0.0.38), are in, which completes the channel strip modules; the other strip modules and sync are still to come. See the [roadmap](#roadmap).
+> **Status: version 0.1.0 Beta.** (Beta label: CI builds for Linux, Windows and macOS added; no feature changes since 0.0.39.) A working recorder and editor prototype: it records armed tracks to disk (crash-safe, with a live waveform), plays clips back to the mixer, and edits clips (move, trim, split, copy, paste, duplicate, fades, delete, undo/redo). Recording now follows the Model 12's real channel format (6 mono, 2 stereo pairs, Main); projects are saved in a project folder (0.0.21); the five channel strip modules, Tape Saturation (0.0.32), Gain (0.0.33: Clip Gain and Phase Invert), Gate/Expander (0.0.34), Compressor (0.0.35, gain reduction meters and a scrolling strip panel in 0.0.36) the 5 Band EQ (0.0.37) and the Limiter (0.0.38), are in, which completes the channel strip modules; the other strip modules and sync are still to come. See the [roadmap](#roadmap).
 
 ## Goals
 
@@ -262,7 +262,24 @@ sudo apt-get install libasound2-dev libjack-jackd2-dev libfreetype-dev libfontco
 
 Options: `-DTS9_BUILD_APP=OFF` builds only the tests, `-DTS9_BUILD_TESTS=OFF` skips them.
 
-The version number comes from `project(Aravel12 VERSION ...)` in `CMakeLists.txt` and is shown in the window title.
+The version number comes from `project(Aravel VERSION ...)` in `CMakeLists.txt`; the release stage ("Beta") comes from `TS9_VERSION_LABEL`. Both are shown in the window title.
+
+## Continuous integration and releases
+
+`.github/workflows/build.yml` builds and tests on Linux (x64), Windows (x64, static runtime) and macOS (universal arm64 + x86_64). Every run keeps the packages as workflow artifacts. Pushing a tag such as `v0.1.0-beta` also creates a GitHub pre-release with the packages: `.tar.gz` (Linux), `.zip` (Windows) and a signed, notarised `.dmg` (macOS).
+
+macOS signing and notarisation need these repository secrets (Settings > Secrets and variables > Actions). Without them the macOS build is still made, as an unsigned `.zip`.
+
+| Secret | Content |
+| --- | --- |
+| `MACOS_CERTIFICATE_P12_BASE64` | "Developer ID Application" certificate with its private key, exported from Keychain Access as `.p12`, then `base64 -i cert.p12 \| pbcopy` |
+| `MACOS_CERTIFICATE_PASSWORD` | the password chosen when exporting the `.p12` |
+| `MACOS_SIGNING_IDENTITY` | full certificate name, e.g. `Developer ID Application: Your Name (TEAMID)` |
+| `APPLE_ID` | the Apple ID e-mail of the developer account |
+| `APPLE_TEAM_ID` | the 10-character Team ID (developer.apple.com > Membership) |
+| `APPLE_APP_SPECIFIC_PASSWORD` | an app-specific password made at account.apple.com (Sign-In and Security) |
+
+Hardened-runtime entitlements are in `packaging/macos/Entitlements.plist` (audio input).
 
 ## Project layout
 

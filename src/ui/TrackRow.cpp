@@ -82,7 +82,7 @@ void TrackRow::updateButtonStates()
 
     // Does the track play back to the mixer? Main only when it has a USB pair; another track not when Main took its pair.
     const bool hasPlayback = track().isMain ? view.mainOutputChannel >= 0
-                                            : track().firstUsbOut != view.mainOutputChannel;
+                                            : ! mainPairUsesOutputs (view.mainOutputChannel, track().firstUsbOut, track().numChannels);
 
     const bool usable = track().available;   // the audio device has the track's USB channels
 

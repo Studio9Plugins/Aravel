@@ -1,0 +1,235 @@
+name: build
+
+# Builds and tests Aravel on Linux, Windows and macOS.
+#  - every push / pull request: build + unit tests, packages kept as workflow artifacts
+#  - push of a tag such as v0.1.0-beta: also creates a GitHub pre-release with the packages
+#  - macOS packages are signed and notarised when the Apple secrets exist, otherwise unsigned
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Linux,   os: ubuntu-24.04 }
+          - { name: Windows, os: windows-2022 }
+          - { name: macOS,   os: macos-14 }
+    defaults:
+      run:
+        shell: bash
+    env:
+      # JUCE tag is set in CMakeLists.txt (TS9_JUCE_TAG); CI downloads it.
+      BUILD_TYPE: Release
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read version from CMakeLists.txt
+        id: ver
+        run: |
+          VERSION=$(sed -n 's/^project(Aravel VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
+          LABEL=$(sed -n 's/^set(TS9_VERSION_LABEL "\([^"]*\)".*/\1/p' CMakeLists.txt | tr '[:upper:]' '[:lower:]')
+          FULL="$VERSION"
+          [ -n "$LABEL" ] && FULL="$VERSION-$LABEL"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "full=$FULL"       >> "$GITHUB_OUTPUT"
+          echo "Building Aravel $FULL"
+
+      # ---------------------------------------------------------------- Linux
+      - name: Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libjack-jackd2-dev libfreetype-dev \
+            libfontconfig1-dev libx11-dev libxcomposite-dev libxcursor-dev libxext-dev \
+            libxinerama-dev libxrandr-dev libxrender-dev libgl1-mesa-dev
+
+      # ------------------------------------------------------------ Configure
+      - name: Configure (Linux)
+        if: runner.os == 'Linux'
+        run: cmake -B build -DCMAKE_BUILD_TYPE=$BUILD_TYPE -DTS9_BUILD_TESTS=ON
+
+      - name: Configure (Windows)
+        if: runner.os == 'Windows'
+        # Static MSVC runtime: users do not need the Visual C++ redistributable.
+        run: cmake -B build -DTS9_BUILD_TESTS=ON -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
+
+      - name: Configure (macOS, universal arm64 + x86_64)
+        if: runner.os == 'macOS'
+        run: |
+          cmake -B build -DCMAKE_BUILD_TYPE=$BUILD_TYPE -DTS9_BUILD_TESTS=ON \
+            -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
+
+      # ---------------------------------------------------------- Build + test
+      - name: Build
+        run: cmake --build build --config $BUILD_TYPE --parallel
+
+      - name: Test
+        run: ctest --test-dir build -C $BUILD_TYPE --output-on-failure
+
+      # ------------------------------------------------------------- Package
+      - name: Package (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          NAME="Aravel-${{ steps.ver.outputs.full }}-Linux-x64"
+          mkdir -p "dist/$NAME"
+          BIN=$(find build/Aravel_artefacts -type f -name Aravel -perm -u+x | head -n 1)
+          cp "$BIN" README.md "dist/$NAME/"
+          tar -C dist -czf "dist/$NAME.tar.gz" "$NAME"
+          echo "PACKAGE=dist/$NAME.tar.gz" >> "$GITHUB_ENV"
+
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          NAME="Aravel-${{ steps.ver.outputs.full }}-Windows-x64"
+          mkdir -p "dist/$NAME"
+          EXE=$(find build/Aravel_artefacts -type f -name Aravel.exe | head -n 1)
+          cp "$EXE" README.md "dist/$NAME/"
+          (cd dist && 7z a -tzip "$NAME.zip" "$NAME" > /dev/null)
+          echo "PACKAGE=dist/$NAME.zip" >> "$GITHUB_ENV"
+
+      # --------------------------------------------------- macOS sign + notarise
+      - name: Check Apple signing secrets
+        if: runner.os == 'macOS'
+        id: signing
+        env:
+          MACOS_CERTIFICATE_P12_BASE64: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 }}
+          MACOS_CERTIFICATE_PASSWORD:   ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          MACOS_SIGNING_IDENTITY:       ${{ secrets.MACOS_SIGNING_IDENTITY }}
+          APPLE_ID:                     ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID:                ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD:  ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+        run: |
+          if [ -n "$MACOS_CERTIFICATE_P12_BASE64" ] && [ -n "$MACOS_CERTIFICATE_PASSWORD" ] \
+             && [ -n "$MACOS_SIGNING_IDENTITY" ] && [ -n "$APPLE_ID" ] \
+             && [ -n "$APPLE_TEAM_ID" ] && [ -n "$APPLE_APP_SPECIFIC_PASSWORD" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::Apple secrets not set (or not available to this run): macOS package will be unsigned."
+          fi
+
+      - name: Import signing certificate
+        if: runner.os == 'macOS' && steps.signing.outputs.enabled == 'true'
+        env:
+          MACOS_CERTIFICATE_P12_BASE64: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 }}
+          MACOS_CERTIFICATE_PASSWORD:   ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+        run: |
+          KEYCHAIN="$RUNNER_TEMP/aravel-build.keychain-db"
+          KEYCHAIN_PASSWORD=$(openssl rand -base64 24)
+          echo "$MACOS_CERTIFICATE_P12_BASE64" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security import "$RUNNER_TEMP/certificate.p12" -P "$MACOS_CERTIFICATE_PASSWORD" \
+            -A -t cert -f pkcs12 -k "$KEYCHAIN"
+          security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security list-keychains -d user -s "$KEYCHAIN" login.keychain-db
+          rm -f "$RUNNER_TEMP/certificate.p12"
+
+      - name: Sign, notarise and package (macOS)
+        if: runner.os == 'macOS' && steps.signing.outputs.enabled == 'true'
+        env:
+          MACOS_SIGNING_IDENTITY:      ${{ secrets.MACOS_SIGNING_IDENTITY }}
+          APPLE_ID:                    ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID:               ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+        run: |
+          set -euo pipefail
+          NAME="Aravel-${{ steps.ver.outputs.full }}-macOS"
+          APP=$(find build/Aravel_artefacts -type d -name Aravel.app | head -n 1)
+          mkdir -p dist
+
+          notarise() {   # $1 = file to submit (zip, dmg or pkg)
+            OUT=$(xcrun notarytool submit "$1" \
+                    --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" \
+                    --password "$APPLE_APP_SPECIFIC_PASSWORD" --wait --timeout 30m 2>&1) || true
+            echo "$OUT"
+            if ! echo "$OUT" | grep -q "status: Accepted"; then
+              ID=$(echo "$OUT" | awk '/^ *id:/ {print $2; exit}')
+              [ -n "$ID" ] && xcrun notarytool log "$ID" \
+                --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" \
+                --password "$APPLE_APP_SPECIFIC_PASSWORD" || true
+              echo "::error::Notarisation of $1 failed"
+              exit 1
+            fi
+          }
+
+          # 1. Sign the app (hardened runtime + secure timestamp are required for notarisation)
+          codesign --force --options runtime --timestamp \
+            --entitlements packaging/macos/Entitlements.plist \
+            --sign "$MACOS_SIGNING_IDENTITY" "$APP"
+          codesign --verify --deep --strict --verbose=2 "$APP"
+
+          # 2. Notarise the app and staple the ticket to it
+          ditto -c -k --keepParent "$APP" "$RUNNER_TEMP/Aravel-notarise.zip"
+          notarise "$RUNNER_TEMP/Aravel-notarise.zip"
+          xcrun stapler staple "$APP"
+
+          # 3. Disk image with an Applications shortcut, signed, notarised, stapled
+          mkdir -p "$RUNNER_TEMP/dmg"
+          cp -R "$APP" "$RUNNER_TEMP/dmg/"
+          ln -s /Applications "$RUNNER_TEMP/dmg/Applications"
+          hdiutil create -volname "Aravel ${{ steps.ver.outputs.full }}" \
+            -srcfolder "$RUNNER_TEMP/dmg" -ov -format UDZO "dist/$NAME.dmg"
+          codesign --force --timestamp --sign "$MACOS_SIGNING_IDENTITY" "dist/$NAME.dmg"
+          notarise "dist/$NAME.dmg"
+          xcrun stapler staple "dist/$NAME.dmg"
+
+          # 4. Final Gatekeeper check
+          spctl --assess --type execute --verbose "$APP"
+          echo "PACKAGE=dist/$NAME.dmg" >> "$GITHUB_ENV"
+
+      - name: Package unsigned (macOS)
+        if: runner.os == 'macOS' && steps.signing.outputs.enabled != 'true'
+        run: |
+          NAME="Aravel-${{ steps.ver.outputs.full }}-macOS-UNSIGNED"
+          APP=$(find build/Aravel_artefacts -type d -name Aravel.app | head -n 1)
+          mkdir -p dist
+          ditto -c -k --keepParent "$APP" "dist/$NAME.zip"
+          echo "PACKAGE=dist/$NAME.zip" >> "$GITHUB_ENV"
+
+      - name: Remove signing keychain
+        if: always() && runner.os == 'macOS'
+        run: security delete-keychain "$RUNNER_TEMP/aravel-build.keychain-db" || true
+
+      # ------------------------------------------------------------- Upload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Aravel-${{ steps.ver.outputs.full }}-${{ runner.os }}
+          path: ${{ env.PACKAGE }}
+          if-no-files-found: error
+          retention-days: 30
+
+  release:
+    name: GitHub release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: release/*
+          prerelease: ${{ contains(github.ref_name, 'beta') || contains(github.ref_name, 'alpha') || contains(github.ref_name, 'rc') }}
+          generate_release_notes: true

@@ -138,8 +138,7 @@ private:
     juce::Label title, deviceLabel, snapLabel;
     juce::ComboBox snapBox;
     juce::TextButton splitButton { "Split" }, deleteButton { "Delete" },
-                     undoButton { "Undo" }, redoButton { "Redo" }, mergeButton { "Merge Clips" },
-                     settingsButton { "Settings" };
+                     undoButton { "Undo" }, redoButton { "Redo" }, mergeButton { "Merge Clips" };
     StripPanel stripPanel;
     PanelSplitter splitter;
     TrackArea trackArea { project };

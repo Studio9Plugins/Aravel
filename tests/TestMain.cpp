@@ -144,23 +144,40 @@ struct DeviceProfileTests : public juce::UnitTest
         expectEquals (m12.getDefaultTrackName (8), juce::String ("Main"));
         expectEquals (m24.getDefaultTrackName (11), juce::String ("Track 12"));
 
-        beginTest ("the Main output choices are none plus each stereo pair of the model");
-        expectEquals (m12.getNumMainOutputChoices(), 3);
-        expectEquals (m16.getNumMainOutputChoices(), 4);
-        expectEquals (m24.getNumMainOutputChoices(), 6);
+        beginTest ("the Main output choices are none plus every stereo pair of the model's USB outputs");
+        expectEquals (m12.getNumMainOutputChoices(), 6);                    // none, 1/2, 3/4, 5/6, 7/8, 9/10
+        expectEquals (m16.getNumMainOutputChoices(), 8);
+        expectEquals (m24.getNumMainOutputChoices(), 12);
         expectEquals (m24.getNumMainOutputChoices(), DeviceProfile::maxMainOutputChoices);
         expectEquals (m12.getMainOutputChannel (0), -1);
-        expectEquals (m12.getMainOutputChannel (1), 6);
-        expectEquals (m12.getMainOutputChannel (2), 8);
-        expectEquals (m16.getMainOutputChannel (1), 8);
-        expectEquals (m16.getMainOutputChannel (3), 12);
-        expectEquals (m24.getMainOutputChannel (5), 20);
-        expectEquals (m12.getMainOutputChannel (3), -1);
+        expectEquals (m12.getMainOutputChannel (1), 0);
+        expectEquals (m12.getMainOutputChannel (2), 2);
+        expectEquals (m12.getMainOutputChannel (4), 6);
+        expectEquals (m12.getMainOutputChannel (5), 8);
+        expectEquals (m12.getMainOutputChannel (6), -1);                    // there is no such pair
+        expectEquals (m16.getMainOutputChannel (1), 0);
+        expectEquals (m16.getMainOutputChannel (7), 12);
+        expectEquals (m24.getMainOutputChannel (11), 20);
+        expectEquals (m24.getMainOutputChannel (12), -1);
         expectEquals (m12.getMainOutputLabel (0), juce::String ("None"));
-        expectEquals (m12.getMainOutputLabel (2), juce::String ("USB 9/10"));
-        expectEquals (m24.getMainOutputLabel (1), juce::String ("USB 13/14"));
-        expectEquals (m12.clampMainOutputChoice (9), 2);
+        expectEquals (m12.getMainOutputLabel (1), juce::String ("USB 1/2"));
+        expectEquals (m12.getMainOutputLabel (5), juce::String ("USB 9/10"));
+        expectEquals (m24.getMainOutputLabel (7), juce::String ("USB 13/14"));
+        expectEquals (m24.getMainOutputLabel (11), juce::String ("USB 21/22"));
+        expectEquals (m12.clampMainOutputChoice (9), 5);
         expectEquals (m16.clampMainOutputChoice (-1), 0);
+
+        beginTest ("the tracks that use a channel of Main's listening pair are the ones switched off");
+        expect (! mainPairUsesOutputs (-1, 0, 1));                          // Main has no listening pair
+        expect (! mainPairUsesOutputs (0, -1, 2));                          // a track without a USB output
+        expect (mainPairUsesOutputs (0, 0, 1));                             // mono tracks 1 and 2 are on USB 1/2
+        expect (mainPairUsesOutputs (0, 1, 1));
+        expect (! mainPairUsesOutputs (0, 2, 1));
+        expect (mainPairUsesOutputs (6, 6, 2));                             // the stereo track 7/8 is on USB 7/8
+        expect (! mainPairUsesOutputs (6, 5, 1));
+        expect (mainPairUsesOutputs (6, 7, 1));
+        expect (! mainPairUsesOutputs (6, 8, 2));
+        expect (mainPairUsesOutputs (8, 8, 2));
 
         beginTest ("an audio interface with fewer channels: the first tracks work, the rest are off");
         {
@@ -504,9 +521,9 @@ struct AppSettingsTests : public juce::UnitTest
             }
 
             s.setMainOutput (Model::model12, 9);
-            expectEquals (s.getMainOutput (Model::model12), 2);
+            expectEquals (s.getMainOutput (Model::model12), 5);
             s.setMainOutput (Model::model16, 9);
-            expectEquals (s.getMainOutput (Model::model16), 3);
+            expectEquals (s.getMainOutput (Model::model16), 7);
             s.setManualLatencyMs (-4.0);
             expectWithinAbsoluteError (s.getManualLatencyMs(), 0.0, 1.0e-9);
             s.setManualLatencyMs (5000.0);
@@ -1577,6 +1594,46 @@ struct PlaybackTests : public juce::UnitTest
             pb.shutdown();
         }
 
+        beginTest ("Main can play to a pair of mono tracks: both are switched off, the others keep playing");
+        {
+            InternalTransport tm;
+            CaptureEngine cap;
+            PlaybackEngine pb (tm);                               // Model 12
+            pb.prepare (9, 48000.0, 512);
+            pb.setMainOutput (0);                                 // Main plays to USB 1/2: tracks 1 and 2 are off
+
+            std::vector<std::vector<float>> in (12, std::vector<float> (512, 0.5f)), out (10, std::vector<float> (512, 0.0f));
+            const float* ins[12];
+            float* outs[10];
+            for (int i = 0; i < 12; ++i) ins[i] = in[(size_t) i].data();
+            for (int i = 0; i < 10; ++i) outs[i] = out[(size_t) i].data();
+
+            for (int k = 0; k < 2; ++k)
+            {
+                for (auto& o : out) std::fill (o.begin(), o.end(), 0.0f);
+                pb.process (ins, 12, outs, 10, 512, 0, false, true, cap);
+            }
+
+            expectEquals (out[0][0], 0.0f);                          // track 1: off
+            expectEquals (out[1][0], 0.0f);                          // track 2: off
+            expectWithinAbsoluteError (out[2][0], 0.5f, 0.0001f);   // track 3 is not on the pair
+            expectWithinAbsoluteError (out[6][0], 0.5f, 0.0001f);   // track 7/8
+
+            pb.setMainOutput (4);                                 // USB 5/6: tracks 5 and 6 are off, tracks 1 and 2 are back
+            for (int k = 0; k < 2; ++k)
+            {
+                for (auto& o : out) std::fill (o.begin(), o.end(), 0.0f);
+                pb.process (ins, 12, outs, 10, 512, 0, false, true, cap);
+            }
+
+            expectWithinAbsoluteError (out[0][0], 0.5f, 0.0001f);
+            expectWithinAbsoluteError (out[1][0], 0.5f, 0.0001f);
+            expectEquals (out[4][0], 0.0f);
+            expectEquals (out[5][0], 0.0f);
+
+            pb.shutdown();
+        }
+
         beginTest ("input monitoring: Main is never monitored; a Main pair that plays Main has no monitor");
         {
             InternalTransport tm;
@@ -1620,7 +1677,7 @@ struct PlaybackTests : public juce::UnitTest
             playback24.prepare (DeviceProfile::get (Model::model24).numTracks, 48000.0, 512);
             expectEquals (playback24.getNumTracks(), 18);
 
-            playback24.setMainOutput (DeviceProfile::get (Model::model24).getMainOutputChannel (5));   // USB 21/22
+            playback24.setMainOutput (DeviceProfile::get (Model::model24).getMainOutputChannel (11));   // USB 21/22
 
             // Rings are allocated lazily: only a track that has clips takes the memory.
             expectEquals (playback24.getNumTracksWithRing(), 0);

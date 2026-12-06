@@ -312,10 +312,14 @@ TrackArea::TrackArea (Project& p)
 
     ruler.onPosition = [this] (int x)
     {
-        const double seconds = (view.scrollPixels + (double) (x - TrackRow::headerWidth)) / view.pixelsPerSecond;
+        const double seconds = juce::jmax (0.0, (view.scrollPixels + (double) (x - TrackRow::headerWidth)) / view.pixelsPerSecond);
+
+        // The playhead snaps to the selected grid (Snap = None: free).
+        const auto samples = snapToSamples ((juce::int64) std::llround (seconds * view.sampleRate), view.sampleRate,
+                                            project.tempo, view.snap);
 
         if (onLocateRequested != nullptr)
-            onLocateRequested (juce::jmax (0.0, seconds));
+            onLocateRequested ((double) samples / view.sampleRate);
     };
     list.rebuild();
 }

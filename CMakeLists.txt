@@ -1,10 +1,13 @@
 cmake_minimum_required(VERSION 3.22)
-project(Aravel VERSION 0.0.38 LANGUAGES C CXX)
+project(Aravel VERSION 0.1.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "Minimum macOS version")
+
+# Release stage shown after the version number ("Beta"); empty for a final release.
+set(TS9_VERSION_LABEL "Beta" CACHE STRING "Release stage label shown next to the version")
 
 option(TS9_BUILD_APP   "Build the Aravel application" ON)
 option(TS9_BUILD_TESTS "Build the unit tests" OFF)
@@ -84,7 +87,9 @@ if(TS9_BUILD_APP)
     juce_add_gui_app(Aravel
         PRODUCT_NAME "Aravel"
         COMPANY_NAME "Studio9"
-        BUNDLE_ID "com.studio9.aravel")
+        BUNDLE_ID "com.studio9.aravel"
+        MICROPHONE_PERMISSION_ENABLED TRUE
+        MICROPHONE_PERMISSION_TEXT "Aravel needs access to audio inputs to record from your audio interface.")
     target_sources(Aravel PRIVATE
         src/Main.cpp
         src/engine/AudioEngine.cpp
@@ -102,6 +107,7 @@ if(TS9_BUILD_APP)
     target_compile_definitions(Aravel PRIVATE
         JUCE_WEB_BROWSER=0
         JUCE_USE_CURL=0
+        TS9_VERSION_LABEL="${TS9_VERSION_LABEL}"
         JUCE_APPLICATION_NAME_STRING="$<TARGET_PROPERTY:Aravel,JUCE_PRODUCT_NAME>"
         JUCE_APPLICATION_VERSION_STRING="$<TARGET_PROPERTY:Aravel,JUCE_VERSION>")
     target_link_libraries(Aravel PRIVATE

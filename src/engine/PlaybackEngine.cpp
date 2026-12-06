@@ -87,13 +87,14 @@ void PlaybackEngine::applyMainOutput()
 
     for (int i = 0; i < (int) tracks.size(); ++i)   // the stereo pairs and Main
     {
-        const int own = profile->getTrack (i).firstUsbOut;
+        const auto& layout = profile->getTrack (i);
+        const int own = layout.firstUsbOut;
         int out = own;
 
-        if (profile->getTrack (i).isMain)
+        if (layout.isMain)
             out = mainOut;                              // Main has no output of its own
-        else if (mainOut >= 0 && own == mainOut)
-            out = -1;                                   // Main takes this pair: the track is switched off
+        else if (mainPairUsesOutputs (mainOut, own, layout.numChannels))
+            out = -1;                                   // Main plays on a channel of this track: the track is switched off
 
         tracks[(size_t) i]->firstOut.store (out);
     }

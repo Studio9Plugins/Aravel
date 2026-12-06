@@ -31,8 +31,8 @@ public:
             if (callbacks.setMainOutput != nullptr)
                 callbacks.setMainOutput (mainOutBox.getSelectedId() - 1);
         };
-        mainOutNote.setText ("Listen to Main on one of the mixer's stereo channels (after Main's channel strip). "
-                             "The track on that pair is switched off.", juce::dontSendNotification);
+        mainOutNote.setText ("Listen to Main on any stereo pair of the mixer's USB outputs (after Main's channel strip). "
+                             "The tracks on that pair are switched off.", juce::dontSendNotification);
         styleNote (mainOutNote);
 
         monitorToggle.setButtonText ("Input monitoring");

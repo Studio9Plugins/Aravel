@@ -97,13 +97,7 @@ juce::String DeviceProfile::getDefaultTrackName (int index) const
 
 int DeviceProfile::getNumMainOutputChoices() const
 {
-    int count = 1;
-
-    for (int i = 0; i < numTracks; ++i)
-        if (! layout[i].isMain && layout[i].numChannels == 2)
-            ++count;
-
-    return count;
+    return 1 + usbOutputs / 2;          // none, then every stereo pair of the USB outputs
 }
 
 int DeviceProfile::clampMainOutputChoice (int choice) const
@@ -113,34 +107,20 @@ int DeviceProfile::clampMainOutputChoice (int choice) const
 
 int DeviceProfile::getMainOutputChannel (int choice) const
 {
-    int seen = 0;
-
-    if (choice <= 0)
+    if (choice <= 0 || choice >= getNumMainOutputChoices())
         return -1;
 
-    for (int i = 0; i < numTracks; ++i)
-    {
-        if (! layout[i].isMain && layout[i].numChannels == 2 && ++seen == choice)
-            return layout[i].firstUsbOut;
-    }
-
-    return -1;
+    return 2 * (choice - 1);
 }
 
 juce::String DeviceProfile::getMainOutputLabel (int choice) const
 {
-    int seen = 0;
+    const int first = getMainOutputChannel (choice);
 
-    if (choice <= 0)
+    if (first < 0)
         return "None";
 
-    for (int i = 0; i < numTracks; ++i)
-    {
-        if (! layout[i].isMain && layout[i].numChannels == 2 && ++seen == choice)
-            return "USB " + juce::String (layout[i].label);
-    }
-
-    return "None";
+    return "USB " + juce::String (first + 1) + "/" + juce::String (first + 2);
 }
 
 bool DeviceProfile::isTrackAvailable (int index, int activeInputs, int activeOutputs) const

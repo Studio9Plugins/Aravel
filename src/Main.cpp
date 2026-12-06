@@ -2,6 +2,10 @@
 #include "engine/AppPaths.h"
 #include "ui/MainWindow.h"
 
+#ifndef TS9_VERSION_LABEL
+ #define TS9_VERSION_LABEL ""
+#endif
+
 class AravelApplication : public juce::JUCEApplication
 {
 public:
@@ -13,7 +17,8 @@ public:
     {
         // The settings of the earlier names (Aravel-12, TapeStudio9) are carried over once.
         ts9::apppaths::migrateLegacyData();
-        mainWindow = std::make_unique<ts9::MainWindow> (getApplicationName() + " v" + getApplicationVersion());
+        mainWindow = std::make_unique<ts9::MainWindow> (getApplicationName() + " v" + getApplicationVersion()
+                                                    + (juce::String (TS9_VERSION_LABEL).isNotEmpty() ? " " + juce::String (TS9_VERSION_LABEL) : juce::String()));
     }
     void shutdown() override                             { mainWindow = nullptr; }
     void systemRequestedQuit() override

@@ -44,7 +44,7 @@ MainComponent::MainComponent()
     styleLabel (snapLabel, 12.0f, colours::mutedText);
     addAndMakeVisible (snapLabel);
 
-    snapBox.addItem ("Off", 1);
+    snapBox.addItem ("None", 1);
     snapBox.addItem ("Bar", 2);
     snapBox.addItem ("Beat", 3);
     snapBox.addItem ("1/2 beat", 4);
@@ -75,8 +75,6 @@ MainComponent::MainComponent()
     mergeButton.onClick = [this] { mergeClips(); };
     addAndMakeVisible (mergeButton);
 
-    settingsButton.onClick = [this] { openSettings(); };
-    addAndMakeVisible (settingsButton);
     setWantsKeyboardFocus (true);
 
     addAndMakeVisible (stripPanel);
@@ -413,7 +411,7 @@ void MainComponent::applyMainOutput()
                                            + " output: Main has no USB output"
                        : channel < 0 ? "Main has no USB output"
                                      : "Main plays to " + profile.getMainOutputLabel (project.mainOutput)
-                                         + " (after its channel strip); the track on that pair is off",
+                                         + " (after its channel strip); the tracks on that pair are off",
                        juce::dontSendNotification);
 }
 
@@ -823,7 +821,6 @@ void MainComponent::resized()
     header.removeFromLeft (16);
     mergeButton.setBounds (header.removeFromLeft (92).withSizeKeepingCentre (92, 26));
     header.removeFromLeft (16);
-    settingsButton.setBounds (header.removeFromLeft (80).withSizeKeepingCentre (80, 26));
     deviceLabel.setBounds (header);
 
     auto footer = b.removeFromBottom (footerHeight).reduced (16, 0);
@@ -858,6 +855,12 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
     if (key == juce::KeyPress ('s', command | juce::ModifierKeys::shiftModifier, 0))
     {
         saveProjectAs();
+        return true;
+    }
+
+    if (key == juce::KeyPress (',', command, 0))
+    {
+        openSettings();
         return true;
     }
 
@@ -1466,6 +1469,7 @@ namespace
 {
 enum MenuId { idNew = 1, idOpen, idSave, idSaveAs, idShowFolder, idCleanUnused, idQuit,
               idUndo, idRedo, idSplit, idCopy, idPaste, idDuplicate, idDelete, idMerge,
+              idSettings,
               idAutosaveBase = 20 };   // 20 ... 24: the five autosave choices
 
 constexpr int autosaveChoices[] = { 0, 1, 2, 5, 10 };   // minutes, 0 = off
@@ -1478,7 +1482,7 @@ void showWarning (const juce::String& title, const juce::String& message)
 
 juce::StringArray MainComponent::getMenuBarNames()
 {
-    return { "File", "Edit" };
+    return { "File", "Edit", "Settings" };
 }
 
 juce::PopupMenu MainComponent::getMenuForIndex (int topLevelMenuIndex, const juce::String&)
@@ -1536,7 +1540,7 @@ juce::PopupMenu MainComponent::getMenuForIndex (int topLevelMenuIndex, const juc
         add (idQuit, "Quit", mod + "Q", true);
        #endif
     }
-    else
+    else if (topLevelMenuIndex == 1)
     {
         add (idUndo, history.canUndo() ? "Undo " + history.getUndoName() : juce::String ("Undo"), mod + "Z", history.canUndo() && ! recording);
         add (idRedo, history.canRedo() ? "Redo " + history.getRedoName() : juce::String ("Redo"), mod + "Shift+Z", history.canRedo() && ! recording);
@@ -1548,6 +1552,10 @@ juce::PopupMenu MainComponent::getMenuForIndex (int topLevelMenuIndex, const juc
         add (idDelete,    "Delete Clip",       "Del",        ! recording);
         menu.addSeparator();
         add (idMerge, "Merge Clips", {}, ! recording);
+    }
+    else
+    {
+        add (idSettings, "Settings...", mod + ",", true);
     }
 
     return menu;
@@ -1572,6 +1580,7 @@ void MainComponent::menuItemSelected (int menuItemID, int)
         case idDuplicate:  duplicateSelectedClip(); break;
         case idDelete:     deleteSelectedClip(); break;
         case idMerge:      mergeClips(); break;
+        case idSettings:   openSettings(); break;
 
         default:
             if (menuItemID >= idAutosaveBase && menuItemID < idAutosaveBase + (int) std::size (autosaveChoices))
@@ -2006,6 +2015,7 @@ void MainComponent::applyLoadedProject()
     trackArea.repaintGrid();
     stripPanel.setTrack (project.getTrack (0), project.profile());
 
+    transport.setSongEnd (project.songEnd);      // the transport stops at the song end marker of the loaded song
     transport.locate (project.songStart);
 
     savedFingerprint = projectfile::fingerprint (project, projectFolder);
