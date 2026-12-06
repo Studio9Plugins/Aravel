@@ -740,7 +740,7 @@ void TrackRow::deleteTake (int takeIndex)
 void TrackRow::showFadeMenu (int clipIndex)
 {
     static const int lengthsMs[] = { 0, 10, 50, 100, 250, 500, 1000 };
-    constexpr int numLengths = (int) (sizeof (lengthsMs) / sizeof (lengthsMs[0]));
+    static constexpr int numLengths = (int) (sizeof (lengthsMs) / sizeof (lengthsMs[0]));
 
     auto label = [] (int ms) -> juce::String
     {
