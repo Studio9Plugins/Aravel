@@ -77,7 +77,12 @@ jobs:
 
       # ---------------------------------------------------------- Build + test
       - name: Build
-        run: cmake --build build --config $BUILD_TYPE --parallel
+        # A plain "--parallel" starts unlimited compiler jobs with Makefiles, which runs the
+        # runner out of memory (jobs get killed: exit code 143). One job per CPU core instead.
+        run: |
+          JOBS=${NUMBER_OF_PROCESSORS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || sysctl -n hw.ncpu)}
+          echo "Building with $JOBS parallel jobs"
+          cmake --build build --config $BUILD_TYPE --parallel "$JOBS"
 
       - name: Test
         run: ctest --test-dir build -C $BUILD_TYPE --output-on-failure
