@@ -901,6 +901,7 @@ struct CaptureTests : public juce::UnitTest
             expect (w.write (block.getRawDataPointer(), 100));   // keeps working after the patch
             w.close();
 
+            data.setSize (0);   // loadFileAsData appends to the block, it does not replace its content
             expect (file.loadFileAsData (data));
             expectEquals ((int) readU32 (data, 40), 600);
         }
@@ -4647,7 +4648,8 @@ struct FiveBandEqTests : public juce::UnitTest
             float* channels[1] = { x.data() };
             eq.process (channels, 1, 2000, true);
 
-            expect (x[1000] > 0.11f);
+            // A +12 dB bell at 1 kHz (Q 1) lifts a single sample by about 9.4 %: 0.1 -> 0.1094.
+            expect (x[1000] > 0.105f && x[1000] < 0.115f);
             expectWithinAbsoluteError (x[999], 0.0f, 0.0f);       // nothing before it
 
             ChannelStrip strip;

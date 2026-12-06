@@ -42,7 +42,7 @@ Working rules:
 ## 1p. DONE in 0.1.0 Beta: CI for Linux, Windows, macOS (delivered, not yet run on GitHub)
 
 - Version 0.1.0 with release label "Beta" (`TS9_VERSION_LABEL` in `CMakeLists.txt`, shown in the window title: "Aravel v0.1.0 Beta"). No feature changes.
-- `.github/workflows/build.yml`: build + ctest on ubuntu-24.04, windows-2022 (static MSVC runtime) and macos-14 (universal). Packages: Linux `.tar.gz`, Windows `.zip`, macOS `.dmg` (signed with Developer ID, notarised, stapled; unsigned `.zip` when the Apple secrets are missing). A `v*` tag creates a GitHub pre-release. Secrets are listed in the README.
+- `.github/workflows/build.yml`: build + ctest on ubuntu-24.04, windows-2022 (static MSVC runtime) and macos-15 (universal). Packages: Linux `.tar.gz`, Windows `.zip`, macOS `.dmg` (signed with Developer ID, notarised, stapled; unsigned `.zip` when the Apple secrets are missing). A `v*` tag creates a GitHub pre-release. Secrets are listed in the README.
 - macOS: `MICROPHONE_PERMISSION_ENABLED` added in CMake (Info.plist usage text) and `packaging/macos/Entitlements.plist` (audio input) so the hardened runtime does not silence the inputs. To check on a real Mac after the first signed build.
 - Open: Windows ASIO is not enabled in CI (needs the Steinberg ASIO SDK, licence to be checked); the Windows exe is not code-signed.
 
