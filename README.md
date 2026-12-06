@@ -16,7 +16,7 @@ Aravel records the mixer's USB channels to tracks, plays them back into the mixe
 - Edit clips easily: trim, split, delete, copy, paste, duplicate and move, with snap to a bar/beat grid and undo/redo.
 - Support takes and comping per track.
 - Give each track a simple channel strip with a bypass on every module.
-- Run on Linux, macOS and Windows. Licensing to be planned and added before beta release.
+- Run on Linux, macOS and Windows. Free software under the GNU GPL version 3 (see [License](#license)).
 
 ## Supported device
 
@@ -219,7 +219,7 @@ Clip files inside the project folder are stored relative to it, so the folder ca
 
 - C++ with [JUCE](https://juce.com/) and CMake
 - Modules: `engine`, `dsp`, `transport`, `project`, `ui`
-- Platforms: Linux, macOS, Windows
+- Platforms: Linux, macOS (11 Big Sur and later, Apple Silicon and Intel), Windows (ASIO, WASAPI and DirectSound drivers)
 
 ## Roadmap
 
@@ -281,6 +281,10 @@ macOS signing and notarisation need these repository secrets (Settings > Secrets
 
 Hardened-runtime entitlements are in `packaging/macos/Entitlements.plist` (audio input).
 
+**macOS version:** the app is built for macOS 11 (Big Sur) and later (`CMAKE_OSX_DEPLOYMENT_TARGET` is set before `project()` in `CMakeLists.txt` and again in the workflow; a CI step checks the result with `otool`). CI cannot run the app on Big Sur, so test on an older system when you can.
+
+**Windows ASIO:** the app lists every driver type JUCE finds: ASIO, Windows Audio (shared, exclusive and low-latency) and DirectSound. ASIO needs the Steinberg ASIO SDK, which is included in `third_party/ASIOSDK/` (used under its GPLv3 option, see [License](#license)). CMake finds it by itself on Windows; use `-DTS9_ASIO_SDK_DIR=<folder with common/asio.h>` for another location. The CMake output says `ASIO: enabled` or `ASIO: disabled`. No secrets are needed for ASIO in CI.
+
 ## Project layout
 
 ```
@@ -295,8 +299,28 @@ docs/           startup plan
 
 ## License
 
-Comercial and closed source. The exact license is still to be chosen; because JUCE is used under its AGPLv3 option, the project will need to be AGPLv3-compatible. Check the ASIO SDK terms for Windows builds.
+Aravel is free software: you can redistribute it and modify it under the terms of the **GNU General Public License, version 3** (SPDX: `GPL-3.0-only`) as published by the Free Software Foundation. The full text is in the [LICENSE](LICENSE) file. Aravel is distributed in the hope that it will be useful, but **without any warranty**, without even the implied warranty of merchantability or fitness for a particular purpose.
 
-## Disclaimer
+Copyright (C) 2026 Studio9.
 
-Aravel is an independent project and is not affiliated with or endorsed by TASCAM or TEAC Corporation. TASCAM and Model 12 are trademarks of their respective owners.
+**Third-party software**
+
+| Component | Used under | Where |
+| --- | --- | --- |
+| [JUCE](https://juce.com/) 8 | GNU Affero General Public License v3 (the open-source option of JUCE) | downloaded at build time |
+| Steinberg ASIO SDK 2.3 (Windows builds) | GNU General Public License v3 (the open-source option of the dual licence) | `third_party/ASIOSDK/`, with its own `LICENSE.txt` |
+
+GPLv3 and AGPLv3 code may be combined. A program that contains JUCE is therefore also covered by the AGPLv3 terms for the JUCE parts; as the complete source code is public, both are met. If you distribute a build of Aravel, you must also make its source code available under the same terms.
+
+## Trademarks and disclaimer
+
+Aravel is an independent project and is not affiliated with, authorised, sponsored or endorsed by TEAC Corporation, TASCAM, Steinberg, Apple, Microsoft or any other company named here. All product names, trademarks and registered trademarks are the property of their respective owners and are used only to say what the software works with.
+
+- TASCAM is a registered trademark of TEAC Corporation. TASCAM Model 12, Model 16 and Model 24 are product names of TEAC Corporation.
+- ASIO is a trademark and software of Steinberg Media Technologies GmbH.
+- JUCE is a trademark of Raw Material Software Limited.
+- Microsoft, Windows, DirectSound and WASAPI are trademarks of the Microsoft group of companies.
+- Apple, macOS, Apple Silicon, Keychain and Developer ID are trademarks of Apple Inc., registered in the U.S. and other countries.
+- Intel is a trademark of Intel Corporation or its subsidiaries.
+- Linux is the registered trademark of Linus Torvalds in the U.S. and other countries.
+- GitHub and GitHub Actions are trademarks of GitHub, Inc.

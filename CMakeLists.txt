@@ -1,13 +1,23 @@
 cmake_minimum_required(VERSION 3.22)
+
+# Minimum macOS version (11 = Big Sur). This must be set BEFORE project(), otherwise CMake
+# ignores it and builds for the version of the SDK that is installed.
+set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "Minimum macOS version")
+
 project(Aravel VERSION 0.1.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
-set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "Minimum macOS version")
 
 # Release stage shown after the version number ("Beta"); empty for a final release.
 set(TS9_VERSION_LABEL "Beta" CACHE STRING "Release stage label shown next to the version")
+
+# Windows only: folder of the Steinberg ASIO SDK (the one that contains common/asio.h).
+# Left empty, the SDK is looked for under third_party/ (third_party/ASIOSDK). Found: the app is
+# built with ASIO. Not found: only the Windows audio drivers exist. The SDK is used under its
+# GPLv3 licence option (see README, section License).
+set(TS9_ASIO_SDK_DIR "" CACHE PATH "Steinberg ASIO SDK folder (contains common/asio.h), Windows only")
 
 option(TS9_BUILD_APP   "Build the Aravel application" ON)
 option(TS9_BUILD_TESTS "Build the unit tests" OFF)
@@ -110,6 +120,28 @@ if(TS9_BUILD_APP)
         TS9_VERSION_LABEL="${TS9_VERSION_LABEL}"
         JUCE_APPLICATION_NAME_STRING="$<TARGET_PROPERTY:Aravel,JUCE_PRODUCT_NAME>"
         JUCE_APPLICATION_VERSION_STRING="$<TARGET_PROPERTY:Aravel,JUCE_VERSION>")
+    if(WIN32)
+        set(ts9_asio_dir "${TS9_ASIO_SDK_DIR}")
+
+        if(NOT ts9_asio_dir)
+            file(GLOB_RECURSE ts9_asio_headers "${CMAKE_CURRENT_SOURCE_DIR}/third_party/*asio.h")
+            list(FILTER ts9_asio_headers INCLUDE REGEX "/common/asio\\.h$")
+            list(LENGTH ts9_asio_headers ts9_asio_count)
+            if(ts9_asio_count GREATER 0)
+                list(GET ts9_asio_headers 0 ts9_asio_header)
+                get_filename_component(ts9_asio_common "${ts9_asio_header}" DIRECTORY)
+                get_filename_component(ts9_asio_dir "${ts9_asio_common}" DIRECTORY)
+            endif()
+        endif()
+
+        if(ts9_asio_dir AND EXISTS "${ts9_asio_dir}/common/asio.h")
+            message(STATUS "ASIO: enabled (SDK in ${ts9_asio_dir})")
+            target_compile_definitions(Aravel PRIVATE JUCE_ASIO=1)
+            target_include_directories(Aravel PRIVATE "${ts9_asio_dir}/common")
+        else()
+            message(STATUS "ASIO: disabled (no ASIO SDK in third_party/, or set -DTS9_ASIO_SDK_DIR=<folder>)")
+        endif()
+    endif()
     target_link_libraries(Aravel PRIVATE
         juce::juce_gui_basics
         juce::juce_data_structures

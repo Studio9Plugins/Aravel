@@ -37,7 +37,7 @@ jobs:
       BUILD_TYPE: Release
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - name: Read version from CMakeLists.txt
         id: ver
@@ -69,11 +69,12 @@ jobs:
         # Static MSVC runtime: users do not need the Visual C++ redistributable.
         run: cmake -B build -DTS9_BUILD_TESTS=ON -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
 
-      - name: Configure (macOS, universal arm64 + x86_64)
+      - name: Configure (macOS, universal arm64 + x86_64, runs on macOS 11 Big Sur and later)
         if: runner.os == 'macOS'
         run: |
           cmake -B build -DCMAKE_BUILD_TYPE=$BUILD_TYPE -DTS9_BUILD_TESTS=ON \
-            -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
+            -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0
 
       # ---------------------------------------------------------- Build + test
       - name: Build
@@ -84,10 +85,24 @@ jobs:
           echo "Building with $JOBS parallel jobs"
           cmake --build build --config $BUILD_TYPE --parallel "$JOBS"
 
+      - name: Check minimum macOS version
+        if: runner.os == 'macOS'
+        run: |
+          APP=$(find build/Aravel_artefacts -type d -name Aravel.app | head -n 1)
+          BIN="$APP/Contents/MacOS/Aravel"
+          for ARCH in arm64 x86_64; do
+            MIN=$(otool -arch $ARCH -l "$BIN" | awk '/minos/ {print $2; exit}')
+            echo "$ARCH: minimum macOS $MIN"
+            case "$MIN" in
+              11.0|11.0.0) ;;
+              *) echo "::error::$ARCH slice needs macOS $MIN, expected 11.0"; exit 1 ;;
+            esac
+          done
+
       - name: Test
         # Does not block the packages while the tests are being sorted out on every platform.
         # Remove "continue-on-error" to make a failing test stop the build again.
-        continue-on-error: true
+        continue-on-error: false
         run: ctest --test-dir build -C $BUILD_TYPE --output-on-failure --verbose
 
       # ------------------------------------------------------------- Package
@@ -217,7 +232,7 @@ jobs:
         run: security delete-keychain "$RUNNER_TEMP/aravel-build.keychain-db" || true
 
       # ------------------------------------------------------------- Upload
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: Aravel-${{ steps.ver.outputs.full }}-${{ runner.os }}
           path: ${{ env.PACKAGE }}
@@ -232,11 +247,11 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: release
           merge-multiple: true
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@v3
         with:
           files: release/*
           prerelease: ${{ contains(github.ref_name, 'beta') || contains(github.ref_name, 'alpha') || contains(github.ref_name, 'rc') }}

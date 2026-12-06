@@ -44,7 +44,10 @@ Working rules:
 - Version 0.1.0 with release label "Beta" (`TS9_VERSION_LABEL` in `CMakeLists.txt`, shown in the window title: "Aravel v0.1.0 Beta"). No feature changes.
 - `.github/workflows/build.yml`: build + ctest on ubuntu-24.04, windows-2022 (static MSVC runtime) and macos-15 (universal). Packages: Linux `.tar.gz`, Windows `.zip`, macOS `.dmg` (signed with Developer ID, notarised, stapled; unsigned `.zip` when the Apple secrets are missing). A `v*` tag creates a GitHub pre-release. Secrets are listed in the README.
 - macOS: `MICROPHONE_PERMISSION_ENABLED` added in CMake (Info.plist usage text) and `packaging/macos/Entitlements.plist` (audio input) so the hardened runtime does not silence the inputs. To check on a real Mac after the first signed build.
-- Open: Windows ASIO is not enabled in CI (needs the Steinberg ASIO SDK, licence to be checked); the Windows exe is not code-signed.
+- macOS minimum is now 11.0 (Big Sur): `CMAKE_OSX_DEPLOYMENT_TARGET` was set AFTER `project()` before, which CMake ignores, so the build had followed the installed SDK. Now set before `project()` and passed in CI; a CI step checks `minos` of both slices.
+- Windows ASIO: the Steinberg ASIO SDK is in `third_party/ASIOSDK/` (GPLv3 option, so it may be public). CMake finds `common/asio.h` under `third_party/` by itself (or `-DTS9_ASIO_SDK_DIR=<folder>`) and then sets `JUCE_ASIO=1` and the include path. No secrets or private repository are needed in CI any more. `AudioEngine::selectModel12IfPresent` already prefers ASIO. Not yet tested with the real TASCAM ASIO driver.
+- Licence: GPLv3 (see section 2). New `LICENSE`, README "License" and "Trademarks and disclaimer" (ASIO, JUCE, TASCAM/TEAC, Microsoft, Apple, Intel, Linux, GitHub). To check by Vatche: the copyright holder name in the README, the exact trademark wording against Steinberg's "ASIO Usage Guidelines" PDF in the SDK, and that `third_party/ASIOSDK/LICENSE.txt` is committed.
+- Open: the Windows exe is not code-signed.
 
 ## 1o. DONE in 0.0.39: four fixes after testing 0.0.38 (delivered, not yet built)
 
@@ -227,7 +230,7 @@ Outcome of the checklist (0.0.20):
 
 - A DAW-less recorder: USB-record the mixer's channels, play them back into the mixer's channel strips, edit clips, comp takes, punch in/out.
 - An improved, extended take on the Model 12's onboard SD card recorder.
-- **Commercial, closed source**, kept within the JUCE licensing agreement (JUCE under its AGPLv3 option means the licence must be AGPLv3-compatible; check the Steinberg ASIO SDK terms for Windows builds). A licence-code system will reuse Vatche's earlier plugin licensing framework; a trial/limited version is to be discussed later (not before release prep).
+- **Open source, GNU GPL v3 (decided in 0.1.0; this replaces the earlier plan for a commercial, closed-source app).** The repo will be public. JUCE is used under its AGPLv3 option, the ASIO SDK under its GPLv3 option. No licence-code system and no trial version any more. The `LICENSE` file and the README sections "License" and "Trademarks and disclaimer" are in.
 
 ## 3. Where we are (version 0.0.21)
 
@@ -419,7 +422,7 @@ Vatche's design images (uploaded in the project): `TapeStudio9_Main_Window_c_2x.
 3. Please verify on the unit: setup-check thresholds/messages, the latency value (for example by recording a click from a played-back track and checking the alignment), the punch alignment with latency compensation, and that tests are built with `-DTS9_BUILD_TESTS=ON`.
 4. The pre-roll is in bars of the project tempo (default 120 BPM, 2 bars = 4 s): is that what you want when you change the tempo?
 5. MIDI details for milestone 6: what the unit sends in default mode (to be confirmed with test details).
-6. Licensing: confirm the plan to reuse the plugin licence-code framework, and when a trial/limited version should be designed.
+6. Licensing: done in 0.1.0 (GPLv3, see section 2); no licence-code system or trial version is planned.
 
 ## 11. Files in the repository (0.0.26)
 
