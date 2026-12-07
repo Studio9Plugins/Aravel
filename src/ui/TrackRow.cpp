@@ -60,13 +60,18 @@ TrackRow::TrackRow (Project& p, const ViewSettings& v, int activeIndex)
 
         repaint();
     };
+    takesButton.setWantsKeyboardFocus (false);
     addAndMakeVisible (takesButton);
 
-    expandButton.setButtonText (track().heightMultiplier == 2 ? "-" : "+");
+    // The height button is a toggle: on = expanded (shows TrackNormal: click to go back), off = normal (TrackExpand).
+    expandButton.setIconPadding (1.0f);
+    expandButton.setWantsKeyboardFocus (false);
+    expandButton.setToggleState (track().heightMultiplier == 2, juce::dontSendNotification);
+    expandButton.setTooltip (track().heightMultiplier == 2 ? "Normal track height" : "Expand the track height");
     expandButton.onClick = [this]
     {
-        track().heightMultiplier = track().heightMultiplier == 2 ? 1 : 2;
-        expandButton.setButtonText (track().heightMultiplier == 2 ? "-" : "+");
+        track().heightMultiplier = expandButton.getToggleState() ? 2 : 1;
+        expandButton.setTooltip (expandButton.getToggleState() ? "Normal track height" : "Expand the track height");
         if (onHeightChanged != nullptr)
             onHeightChanged();
     };
@@ -168,14 +173,14 @@ void TrackRow::refreshTakes()
     if (count == 0)
         t.takesExpanded = false;
 
-    takesButton.setButtonText (count > 0 ? "Takes " + juce::String (count) : juce::String ("Takes"));
+    takesButton.setTakeCount (count);
     takesButton.setEnabled (count > 0);
     takesButton.setToggleState (t.takesExpanded, juce::dontSendNotification);
     rebuildTakeButtons();
     repaint();
 }
 
-/** One "Use Take" and one "Delete Take" button for every take lane. The actions run a moment later (not inside
+/** One "Use Take" and one "Delete Take" picture button for every take lane. The actions run a moment later (not inside
     the button's own click), because deleting a take rebuilds these buttons. */
 void TrackRow::rebuildTakeButtons()
 {
@@ -188,8 +193,11 @@ void TrackRow::rebuildTakeButtons()
 
         for (size_t i = 0; i < count; ++i)
         {
-            auto use = std::make_unique<juce::TextButton> ("Use Take");
-            auto del = std::make_unique<juce::TextButton> ("Delete Take");
+            auto use = std::make_unique<ToolbarButton> ("Use take: put the whole take into the track",
+                                                        BinaryData::TakeUse_png, BinaryData::TakeUse_pngSize);
+            auto del = std::make_unique<ToolbarButton> ("Delete take", BinaryData::TakeDelete_png, BinaryData::TakeDelete_pngSize);
+            use->setIconPadding (1.0f);
+            del->setIconPadding (1.0f);
             use->setWantsKeyboardFocus (false);
             del->setWantsKeyboardFocus (false);
 
@@ -338,14 +346,22 @@ void TrackRow::paintTakeLanes (juce::Graphics& g, juce::Rectangle<int> lanes, ju
         const int y = lanes.getY() + (int) i * takeLaneHeight;
         const juce::Rectangle<int> laneRect (lanes.getX(), y, lanes.getWidth(), takeLaneHeight);
 
-        g.setColour (colours::background.withAlpha (0.55f));
+        // The Takes block is lighter than the track, and indented: the left strip of the header stays dark.
+        const auto headerRect = juce::Rectangle<int> (header.getX() + takeIndent, y, header.getWidth() - takeIndent - 1, takeLaneHeight);   // - 1: keeps the header's right border line
+        g.setColour (colours::takeHeader);
+        g.fillRect (headerRect);
+        g.setColour (colours::border);
+        g.drawVerticalLine (headerRect.getX(), (float) y, (float) headerRect.getBottom());
+        g.drawHorizontalLine (headerRect.getBottom() - 1, (float) headerRect.getX(), (float) headerRect.getRight());
+
+        g.setColour (colours::takeLane);
         g.fillRect (laneRect);
         g.setColour (colours::grid);
         g.drawHorizontalLine (laneRect.getBottom() - 1, (float) laneRect.getX(), (float) laneRect.getRight());
 
         g.setColour (colours::mutedText);
         g.setFont (juce::FontOptions (11.0f));
-        g.drawText (take.name, juce::Rectangle<int> (header.getX() + 10, y + 3, header.getWidth() - 20, 16),
+        g.drawText (take.name, juce::Rectangle<int> (header.getX() + takeIndent + 10, y + 3, header.getWidth() - takeIndent - 20, 16),
                     juce::Justification::centredLeft);
 
         const auto visible = g.getClipBounds().getIntersection (laneRect);
@@ -542,22 +558,22 @@ void TrackRow::drawClip (juce::Graphics& g, const Clip& clip, const WaveformPeak
 
 void TrackRow::resized()
 {
-    auto h = getLocalBounds().removeFromLeft (headerWidth).reduced (10, 6);
+    auto h = getLocalBounds().removeFromLeft (headerWidth).reduced (10, 3);
 
-    auto row1 = h.removeFromTop (22);
-    expandButton.setBounds (row1.removeFromRight (22));
-
-    if (view.showMeters)
-    {
-        row1.removeFromRight (4);
-        meter.setBounds (row1.removeFromRight (view.showClipIndicators ? 74 : 64).withSizeKeepingCentre (view.showClipIndicators ? 74 : 64, 10));
-        row1.removeFromRight (4);
-    }
-
+    // Name (with the track height button at its right end), the level meter under it, then R / M / S and Takes.
+    auto row1 = h.removeFromTop (20);
+    expandButton.setBounds (row1.removeFromRight (20));
+    row1.removeFromRight (4);
     nameLabel.setBounds (row1);
 
-    h.removeFromTop (6);
-    auto row2 = h.removeFromTop (24);
+    h.removeFromTop (2);
+    auto meterRow = h.removeFromTop (10);
+
+    if (view.showMeters)
+        meter.setBounds (meterRow);
+
+    h.removeFromTop (4);
+    auto row2 = h.removeFromTop (22);
     recButton.setBounds  (row2.removeFromLeft (26));  row2.removeFromLeft (4);
     muteButton.setBounds (row2.removeFromLeft (26));  row2.removeFromLeft (4);
     soloButton.setBounds (row2.removeFromLeft (26));  row2.removeFromLeft (8);
@@ -573,8 +589,8 @@ void TrackRow::resized()
         deleteTakeButtons[i]->setVisible (takeLanesShown);
 
         const int y = firstTakeY + (int) i * takeLaneHeight;
-        useTakeButtons[i]->setBounds (10, y + 21, 84, 20);
-        deleteTakeButtons[i]->setBounds (100, y + 21, 98, 20);
+        useTakeButtons[i]->setBounds (takeIndent + 10, y + 21, 30, 20);
+        deleteTakeButtons[i]->setBounds (takeIndent + 46, y + 21, 30, 20);
     }
 }
 

@@ -227,7 +227,7 @@ StripPanel::StripPanel()
         const double lo = (double) ChannelStripSettings::eqFreqMinHz[i];
         const double hi = (double) ChannelStripSettings::eqFreqMaxHz[i];
 
-        setUpSlider (eqFreqSliders[i], lo, hi, 1.0, (double) ChannelStripSettings::eqFreqDefaultHz[i], " Hz");
+        setUpSlider (eqFreqSliders[i], lo, hi, 1.0, (double) ChannelStripSettings::eqFreqDefaultHz[i], "");   // no suffix: textFromValueFunction adds Hz / kHz
         eqFreqSliders[i].setSkewFactorFromMidPoint (std::sqrt (lo * hi));       // a logarithmic sweep
         eqFreqSliders[i].textFromValueFunction = [] (double v)
         {

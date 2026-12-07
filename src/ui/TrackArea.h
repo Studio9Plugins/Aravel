@@ -55,9 +55,6 @@ public:
     void zoomToSeconds (double startSeconds, double endSeconds);   // fits that time into the lanes
     double getZoomPercent() const noexcept;
 
-    /** The Fit button: the owner decides which time range to fit. */
-    std::function<void()> onFitRequested;
-
     /** Redraws the ruler and the bar lines (after a tempo or time signature change). */
     void repaintGrid();
 
@@ -199,7 +196,7 @@ private:
     double getContentPixels() const noexcept   { return contentSeconds * view.pixelsPerSecond; }
 
     static constexpr int rulerHeight = 56;   // two rows of markers (song, punch) above the bar numbers
-    static constexpr int scrollBarHeight = 22;   // the scroll bar, and the zoom buttons at its left
+    static constexpr int scrollBarHeight = 22;   // the scroll bar, and the zoom percentage at its left
     static constexpr double minTimelineSeconds = 300.0;
     static constexpr float wheelStepPixels = 60.0f;
 
@@ -213,7 +210,6 @@ private:
     void updateZoomLabel();
 
     juce::ScrollBar hScroll { false };
-    juce::TextButton zoomOutButton { "-" }, zoomInButton { "+" }, fitButton { "Fit" };
     juce::Label zoomLabel;
     juce::TextButton setStartButton { "Set Start" }, setEndButton { "Set End" };
     juce::TextButton punchToggle { "Punch" }, setPunchInButton { "IN" }, setPunchOutButton { "OUT" },

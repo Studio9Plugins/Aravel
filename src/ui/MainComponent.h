@@ -13,6 +13,9 @@
 #include "ui/StripPanel.h"
 #include "ui/TrackArea.h"
 #include "ui/ToolWindow.h"
+#include "ui/ToolbarButton.h"
+#include "ui/TransportButton.h"
+#include "BinaryData.h"
 
 namespace ts9
 {
@@ -78,6 +81,7 @@ private:
     void setStripWidth (int requestedWidth);
 
     void startRecording();
+    void applySnap();   // pushes the Snap button state + grid value to the timeline
     void stopRecording();
     void updateRecordingInfo();
     void syncPlaybackState();
@@ -135,16 +139,42 @@ private:
     InternalTransport transport;
     AudioEngine engine { transport };
 
-    juce::Label title, deviceLabel, snapLabel;
-    juce::ComboBox snapBox;
-    juce::TextButton splitButton { "Split" }, deleteButton { "Delete" },
-                     undoButton { "Undo" }, redoButton { "Redo" }, mergeButton { "Merge Clips" };
+    juce::Label title, deviceLabel;
+    // Header toolbar, left to right: Undo | Redo | | Snap on/off | Grid size | | Copy | Paste | Delete | Split | Merge | |
+    // Zoom in | Zoom out | Zoom fit. The buttons show pictures (Resources/assets) and have tooltips; the Snap
+    // button's state picks its picture.
+    ToolbarButton undoButton { "Undo (Ctrl+Z)", BinaryData::Undo_png, BinaryData::Undo_pngSize },
+                  redoButton { "Redo (Ctrl+Shift+Z)", BinaryData::Redo_png, BinaryData::Redo_pngSize };
+    ToolbarSeparator separatorHistory, separatorSnap, separatorClips;
+    ToolbarButton snapToggle { "Snap on/off (N)", BinaryData::SnapOn_png, BinaryData::SnapOn_pngSize,
+                               BinaryData::SnapOff_png, BinaryData::SnapOff_pngSize };
+    juce::ComboBox snapBox;   // the grid size: no tooltip
+    ToolbarButton copyButton   { "Copy clip (Ctrl+C)", BinaryData::Copy_png, BinaryData::Copy_pngSize },
+                  pasteButton  { "Paste clip at the playhead (Ctrl+V)", BinaryData::Paste_png, BinaryData::Paste_pngSize },
+                  deleteButton { "Delete clip (Del)", BinaryData::Delete_png, BinaryData::Delete_pngSize },
+                  splitButton  { "Split clip at playhead (S)", BinaryData::Split_png, BinaryData::Split_pngSize },
+                  mergeButton  { "Merge clips of the selected track", BinaryData::Merge_png, BinaryData::Merge_pngSize };
+    ToolbarSeparator separatorZoom;
+    ToolbarButton zoomInButton  { "Zoom in (+)", BinaryData::ZoomIn_png, BinaryData::ZoomIn_pngSize },
+                  zoomOutButton { "Zoom out (-)", BinaryData::ZoomOut_png, BinaryData::ZoomOut_pngSize },
+                  zoomFitButton { "Zoom to fit the song", BinaryData::ZoomFit_png, BinaryData::ZoomFit_pngSize };
     StripPanel stripPanel;
     PanelSplitter splitter;
     TrackArea trackArea { project };
 
-    juce::TextButton rewindButton { "|<" }, rwButton { "<<" }, ffButton { ">>" },
-                     stopButton { "Stop" }, playButton { "Play" }, recordButton { "Rec" };
+    TransportButton rewindButton { "Skip back", BinaryData::SkipBack_Idle_png, BinaryData::SkipBack_Idle_pngSize,
+                                   BinaryData::SkipBack_Active_png, BinaryData::SkipBack_Active_pngSize },
+                    rwButton     { "Rewind", BinaryData::PlayBack_Idle_png, BinaryData::PlayBack_Idle_pngSize,
+                                   BinaryData::PlayBack_Active_png, BinaryData::PlayBack_Active_pngSize },
+                    ffButton     { "Fast forward", BinaryData::PlayForward_Idle_png, BinaryData::PlayForward_Idle_pngSize,
+                                   BinaryData::PlayForward_Active_png, BinaryData::PlayForward_Active_pngSize },
+                    stopButton   { "Stop", BinaryData::Stop_Idle_png, BinaryData::Stop_Idle_pngSize,
+                                   BinaryData::Stop_Active_png, BinaryData::Stop_Active_pngSize },
+                    playButton   { "Play (Space)", BinaryData::Play_Idle_png, BinaryData::Play_Idle_pngSize,
+                                   BinaryData::Play_Active_png, BinaryData::Play_Active_pngSize },
+                    recordButton { "Record (R)", BinaryData::Record_Idle_png, BinaryData::Record_Idle_pngSize,
+                                   BinaryData::Record_Active_png, BinaryData::Record_Active_pngSize };
+    juce::TooltipWindow tooltipWindow { nullptr, 700 };   // the buttons have no text, so they have tooltips
     juce::Label timeLabel, barsLabel, tempoLabel, infoLabel, diskLabel;
 
     EditHistory history;

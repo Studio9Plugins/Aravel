@@ -1,0 +1,25 @@
+Aravel icon integration (JUCE CMake)
+====================================
+
+1) Copy Resources/icons/ into your project (e.g. <repo>/Resources/icons/).
+
+2) In the juce_add_gui_app(...) call, add:
+
+    ICON_BIG   "${CMAKE_CURRENT_SOURCE_DIR}/Resources/icons/png/aravel-icon-1024.png"
+    ICON_SMALL "${CMAKE_CURRENT_SOURCE_DIR}/Resources/icons/png/aravel-icon-256.png"
+
+   JUCE then builds the Windows .ico (exe icon) and macOS .icns (app bundle) automatically.
+
+3) Optional, for the window/taskbar icon at runtime (Linux especially), embed the PNG
+   with juce_add_binary_data and in the main window constructor call:
+
+    setIcon (juce::ImageFileFormat::loadFrom (BinaryData::aravel_icon_256_png,
+                                              BinaryData::aravel_icon_256_pngSize));
+    if (auto* peer = getPeer()) peer->setIcon (getIcon());
+
+   (Binary data needs: Resources/icons/png/aravel-icon-256.png in the juce_add_binary_data SOURCES.)
+
+4) Bump the project VERSION in CMake (next step).
+
+Ready-made aravel.ico / aravel.icns are also included if you prefer to wire them manually
+(e.g. for an installer or NSIS/Inno Setup script).

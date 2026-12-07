@@ -1,0 +1,6 @@
+Aravel icon (0.1.2)
+- CMakeLists.txt: VERSION 0.1.2, ICON_BIG / ICON_SMALL added to juce_add_gui_app.
+- JUCE builds the Windows exe icon and the macOS app icon from the PNGs.
+- Resources/icons/aravel.ico and aravel.icns are ready-made copies (installers etc.).
+- Optional runtime window/taskbar icon (mainly Linux): add Resources/icons/png/aravel-icon-256.png
+  to juce_add_binary_data and call setIcon() on the main window.

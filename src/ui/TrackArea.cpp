@@ -256,18 +256,9 @@ TrackArea::TrackArea (Project& p)
         addAndMakeVisible (*button);   // on top of the ruler's header corner
     }
 
-    zoomOutButton.onClick = [this] { zoomBy (1.0 / 1.5); };
-    zoomInButton.onClick = [this] { zoomBy (1.5); };
-    fitButton.onClick = [this] { if (onFitRequested != nullptr) onFitRequested(); };
     zoomLabel.setJustificationType (juce::Justification::centred);
     zoomLabel.setFont (juce::FontOptions (11.0f));
     zoomLabel.setColour (juce::Label::textColourId, colours::mutedText);
-
-    for (auto* button : { &zoomOutButton, &zoomInButton, &fitButton })
-    {
-        button->setWantsKeyboardFocus (false);
-        addAndMakeVisible (*button);
-    }
 
     addAndMakeVisible (zoomLabel);
     updateZoomLabel();
@@ -314,7 +305,7 @@ TrackArea::TrackArea (Project& p)
     {
         const double seconds = juce::jmax (0.0, (view.scrollPixels + (double) (x - TrackRow::headerWidth)) / view.pixelsPerSecond);
 
-        // The playhead snaps to the selected grid (Snap = None: free).
+        // The playhead snaps to the selected grid (Snap switched off: free).
         const auto samples = snapToSamples ((juce::int64) std::llround (seconds * view.sampleRate), view.sampleRate,
                                             project.tempo, view.snap);
 
@@ -642,13 +633,7 @@ void TrackArea::resized()
     hScroll.setBounds (bottom.withTrimmedLeft (TrackRow::headerWidth).reduced (0, 4));
 
     auto zoomRow = bottom.removeFromLeft (TrackRow::headerWidth).reduced (10, 2);
-    zoomOutButton.setBounds (zoomRow.removeFromLeft (26));
-    zoomRow.removeFromLeft (4);
-    zoomLabel.setBounds (zoomRow.removeFromLeft (54));
-    zoomRow.removeFromLeft (4);
-    zoomInButton.setBounds (zoomRow.removeFromLeft (26));
-    zoomRow.removeFromLeft (8);
-    fitButton.setBounds (zoomRow.removeFromLeft (44));
+    zoomLabel.setBounds (zoomRow);   // the zoom buttons are in the header toolbar
     viewport.setBounds (b);
     list.setSize (viewport.getMaximumVisibleWidth(), list.getTotalHeight());
 

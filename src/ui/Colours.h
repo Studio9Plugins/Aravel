@@ -10,6 +10,8 @@ inline const juce::Colour headerBg       { 0xff20242a };
 inline const juce::Colour headerSelected { 0xff2b3038 };
 inline const juce::Colour lane           { 0xff191b1f };
 inline const juce::Colour laneSelected   { 0xff1e2126 };
+inline const juce::Colour takeHeader     { 0xff30363f };   // the Takes block: lighter than the track
+inline const juce::Colour takeLane       { 0xff272c33 };
 inline const juce::Colour grid           { 0xff2a2e35 };
 inline const juce::Colour border         { 0xff30343b };
 inline const juce::Colour text           { 0xffe6e9ee };

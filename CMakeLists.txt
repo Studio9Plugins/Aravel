@@ -4,7 +4,7 @@ cmake_minimum_required(VERSION 3.22)
 # ignores it and builds for the version of the SDK that is installed.
 set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "Minimum macOS version")
 
-project(Aravel VERSION 0.1.0 LANGUAGES C CXX)
+project(Aravel VERSION 0.1.6 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -93,11 +93,41 @@ if(TS9_BUILD_TESTS)
 endif()
 
 if(TS9_BUILD_APP)
+    # Transport button images (Resources/assets/), compiled into the app as BinaryData.
+    set(TS9_TRANSPORT_IMAGES
+        Play Stop Record SkipBack PlayForward PlayBack)
+    set(TS9_ASSET_FILES "")
+    foreach(ts9_name IN LISTS TS9_TRANSPORT_IMAGES)
+        foreach(ts9_file "${ts9_name}_Active.png" "${ts9_name}_Idle.png")
+            set(ts9_path "${CMAKE_CURRENT_SOURCE_DIR}/Resources/assets/${ts9_file}")
+            if(NOT EXISTS "${ts9_path}")
+                message(FATAL_ERROR "Missing transport image: ${ts9_path}")
+            endif()
+            list(APPEND TS9_ASSET_FILES "${ts9_path}")
+        endforeach()
+    endforeach()
+    # Header toolbar images (Resources/assets/): one picture each, Snap has an On and an Off picture.
+    set(TS9_TOOLBAR_IMAGES
+        SnapOn SnapOff Split Merge Delete Undo Redo Copy Paste ZoomIn ZoomOut ZoomFit)
+    # Track header images: height button (TrackExpand = normal, TrackNormal = expanded), Takes, Use / Delete Take.
+    set(TS9_TRACK_IMAGES
+        TrackExpand TrackNormal Takes TakeUse TakeDelete)
+    foreach(ts9_name IN LISTS TS9_TOOLBAR_IMAGES TS9_TRACK_IMAGES)
+        set(ts9_path "${CMAKE_CURRENT_SOURCE_DIR}/Resources/assets/${ts9_name}.png")
+        if(NOT EXISTS "${ts9_path}")
+            message(FATAL_ERROR "Missing toolbar image: ${ts9_path}")
+        endif()
+        list(APPEND TS9_ASSET_FILES "${ts9_path}")
+    endforeach()
+    juce_add_binary_data(AravelAssets SOURCES ${TS9_ASSET_FILES})
+
     # Product name "Aravel" (by Studio9).
     juce_add_gui_app(Aravel
         PRODUCT_NAME "Aravel"
         COMPANY_NAME "Studio9"
         BUNDLE_ID "com.studio9.aravel"
+        ICON_BIG   "${CMAKE_CURRENT_SOURCE_DIR}/Resources/icons/png/aravel-icon-1024.png"
+        ICON_SMALL "${CMAKE_CURRENT_SOURCE_DIR}/Resources/icons/png/aravel-icon-256.png"
         MICROPHONE_PERMISSION_ENABLED TRUE
         MICROPHONE_PERMISSION_TEXT "Aravel needs access to audio inputs to record from your audio interface.")
     target_sources(Aravel PRIVATE
@@ -143,6 +173,7 @@ if(TS9_BUILD_APP)
         endif()
     endif()
     target_link_libraries(Aravel PRIVATE
+        AravelAssets
         juce::juce_gui_basics
         juce::juce_data_structures
         juce::juce_audio_devices

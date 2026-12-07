@@ -40,31 +40,30 @@ MainComponent::MainComponent()
     styleLabel (deviceLabel, 12.0f, colours::mutedText, juce::Justification::centredRight);
     addAndMakeVisible (deviceLabel);
 
-    snapLabel.setText ("Snap", juce::dontSendNotification);
-    styleLabel (snapLabel, 12.0f, colours::mutedText);
-    addAndMakeVisible (snapLabel);
+    snapToggle.setToggleState (true, juce::dontSendNotification);
+    snapToggle.setWantsKeyboardFocus (false);   // keys go to the main component
+    snapToggle.onClick = [this] { applySnap(); };
+    addAndMakeVisible (snapToggle);
 
-    snapBox.addItem ("None", 1);
-    snapBox.addItem ("Bar", 2);
-    snapBox.addItem ("Beat", 3);
-    snapBox.addItem ("1/2 beat", 4);
-    snapBox.addItem ("1/4 beat", 5);
-    snapBox.setSelectedId (3, juce::dontSendNotification);
-    snapBox.onChange = [this]
-    {
-        static const SnapValue values[] = { SnapValue::off, SnapValue::bar, SnapValue::beat,
-                                            SnapValue::halfBeat, SnapValue::quarterBeat };
-        trackArea.setSnap (values[juce::jlimit (0, 4, snapBox.getSelectedId() - 1)]);
-    };
+    snapBox.addItem ("Bar", 1);
+    snapBox.addItem ("Beat", 2);
+    snapBox.addItem ("1/2 beat", 3);
+    snapBox.addItem ("1/4 beat", 4);
+    snapBox.setSelectedId (2, juce::dontSendNotification);
+    snapBox.onChange = [this] { applySnap(); };
     addAndMakeVisible (snapBox);
+    applySnap();   // the snap value is active from the start, not only after it was changed
 
     // Clip editing: S splits the selected clip at the playhead, Delete removes it from the project
     // (the audio file stays on disk).
     splitButton.onClick = [this] { splitSelectedClip(); };
+    mergeButton.onClick = [this] { mergeClips(); };
     deleteButton.onClick = [this] { deleteSelectedClip(); };
     splitButton.setWantsKeyboardFocus (false);
+    mergeButton.setWantsKeyboardFocus (false);
     deleteButton.setWantsKeyboardFocus (false);
     addAndMakeVisible (splitButton);
+    addAndMakeVisible (mergeButton);
     addAndMakeVisible (deleteButton);
 
     undoButton.onClick = [this] { performUndo(); };
@@ -72,8 +71,26 @@ MainComponent::MainComponent()
     addAndMakeVisible (undoButton);
     addAndMakeVisible (redoButton);
 
-    mergeButton.onClick = [this] { mergeClips(); };
-    addAndMakeVisible (mergeButton);
+    // Copy / Paste work on clips (Ctrl+C, Ctrl+V). Paste is dimmed until a clip was copied.
+    copyButton.onClick = [this] { copySelectedClip(); };
+    pasteButton.onClick = [this] { pasteClip(); };
+    pasteButton.setEnabled (false);
+    addAndMakeVisible (copyButton);
+    addAndMakeVisible (pasteButton);
+
+    // Zoom: the same actions as the + / - keys and Ctrl+wheel; Fit zooms to the song.
+    zoomInButton.onClick = [this] { trackArea.zoomBy (1.5); };
+    zoomOutButton.onClick = [this] { trackArea.zoomBy (1.0 / 1.5); };
+    zoomFitButton.onClick = [this] { fitView(); };
+    addAndMakeVisible (zoomInButton);
+    addAndMakeVisible (zoomOutButton);
+    addAndMakeVisible (zoomFitButton);
+
+    for (auto* separator : { &separatorHistory, &separatorSnap, &separatorClips, &separatorZoom })
+        addAndMakeVisible (*separator);
+
+    for (auto* button : { &copyButton, &pasteButton, &zoomInButton, &zoomOutButton, &zoomFitButton })
+        button->setWantsKeyboardFocus (false);
 
     setWantsKeyboardFocus (true);
 
@@ -112,7 +129,6 @@ MainComponent::MainComponent()
         engine.getPlayback().setClips (track, clips);
     };
 
-    trackArea.onFitRequested = [this] { fitView(); };
     tempoLabel.addMouseListener (this, false);   // double-click to edit the BPM and time signature
 
     // Song markers: dragged on the ruler, or put at the playhead with the Set Start / Set End buttons.
@@ -808,25 +824,41 @@ void MainComponent::resized()
 
     auto header = b.removeFromTop (headerHeight).reduced (16, 0);
     title.setBounds (header.removeFromLeft (200));
-    snapLabel.setBounds (header.removeFromLeft (44));
+    // Undo | Redo | | Snap on/off | Grid size | | Copy | Paste | Delete | Split | Merge | | Zoom in | Zoom out | Zoom fit
+    constexpr int iconSize = 32;
+    auto placeIcon = [&] (juce::Component& c, int gapAfter)
+    {
+        c.setBounds (header.removeFromLeft (iconSize).withSizeKeepingCentre (iconSize, iconSize));
+        header.removeFromLeft (gapAfter);
+    };
+    auto placeSeparator = [&] (juce::Component& c)
+    {
+        header.removeFromLeft (6);
+        c.setBounds (header.removeFromLeft (ToolbarSeparator::width).withSizeKeepingCentre (ToolbarSeparator::width, headerHeight));
+        header.removeFromLeft (12);
+    };
+
+    placeIcon (undoButton, 6);
+    placeIcon (redoButton, 0);
+    placeSeparator (separatorHistory);
+    placeIcon (snapToggle, 6);
     snapBox.setBounds (header.removeFromLeft (110).withSizeKeepingCentre (110, 26));
-    header.removeFromLeft (16);
-    splitButton.setBounds (header.removeFromLeft (64).withSizeKeepingCentre (64, 26));
-    header.removeFromLeft (6);
-    deleteButton.setBounds (header.removeFromLeft (64).withSizeKeepingCentre (64, 26));
-    header.removeFromLeft (16);
-    undoButton.setBounds (header.removeFromLeft (56).withSizeKeepingCentre (56, 26));
-    header.removeFromLeft (6);
-    redoButton.setBounds (header.removeFromLeft (56).withSizeKeepingCentre (56, 26));
-    header.removeFromLeft (16);
-    mergeButton.setBounds (header.removeFromLeft (92).withSizeKeepingCentre (92, 26));
-    header.removeFromLeft (16);
+    placeSeparator (separatorSnap);
+    placeIcon (copyButton, 6);
+    placeIcon (pasteButton, 6);
+    placeIcon (deleteButton, 6);
+    placeIcon (splitButton, 6);
+    placeIcon (mergeButton, 0);
+    placeSeparator (separatorClips);
+    placeIcon (zoomInButton, 6);
+    placeIcon (zoomOutButton, 6);
+    placeIcon (zoomFitButton, 16);
     deviceLabel.setBounds (header);
 
     auto footer = b.removeFromBottom (footerHeight).reduced (16, 0);
     for (auto* button : { &rewindButton, &rwButton, &ffButton, &stopButton, &playButton, &recordButton })
     {
-        button->setBounds (footer.removeFromLeft (52).withSizeKeepingCentre (52, 36));
+        button->setBounds (footer.removeFromLeft (36).withSizeKeepingCentre (36, 36));   // square
         footer.removeFromLeft (6);
     }
     footer.removeFromLeft (24);
@@ -840,6 +872,14 @@ void MainComponent::resized()
     stripPanel.setBounds (b.removeFromLeft (stripWidth));
     splitter.setBounds (b.removeFromLeft (splitterWidth));
     trackArea.setBounds (b);
+}
+
+void MainComponent::applySnap()
+{
+    static const SnapValue values[] = { SnapValue::bar, SnapValue::beat, SnapValue::halfBeat, SnapValue::quarterBeat };
+
+    const auto grid = values[juce::jlimit (0, 3, snapBox.getSelectedId() - 1)];
+    trackArea.setSnap (snapToggle.getToggleState() ? grid : SnapValue::off);
 }
 
 bool MainComponent::keyPressed (const juce::KeyPress& key)
@@ -927,6 +967,19 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
     if (key == juce::KeyPress ('s'))
     {
         splitSelectedClip();
+        return true;
+    }
+
+    if (key == juce::KeyPress ('n'))   // Snap on / off (Ctrl+N stays New project)
+    {
+        snapToggle.setToggleState (! snapToggle.getToggleState(), juce::dontSendNotification);
+        applySnap();
+        return true;
+    }
+
+    if (key == juce::KeyPress ('r'))   // Record, the same as the Rec button
+    {
+        startRecording();
         return true;
     }
 
@@ -1438,8 +1491,16 @@ void MainComponent::timerCallback()
     }
 
     const bool recording = transport.getState() == TransportState::recording;
+
+    // The transport pictures: filled while active, outlined while idle.
+    const auto transportState = transport.getState();
+    playButton.setActive (transportState == TransportState::playing);
+    stopButton.setActive (transportState == TransportState::stopped);
+    recordButton.setActive (recording);
+
     undoButton.setEnabled (history.canUndo() && ! recording);
     redoButton.setEnabled (history.canRedo() && ! recording);
+    pasteButton.setEnabled (hasClipboard && ! recording);
 
     // The scrollable timeline always extends past the last clip and the playhead. The end of the last clip is
     // looked up five times a second, not at every tick.

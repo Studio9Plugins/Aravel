@@ -2,6 +2,7 @@ build/
 cmake-build-*/
 Claude
 Plan
+images
 
 .vs/
 .idea/

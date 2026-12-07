@@ -237,7 +237,7 @@ jobs:
           name: Aravel-${{ steps.ver.outputs.full }}-${{ runner.os }}
           path: ${{ env.PACKAGE }}
           if-no-files-found: error
-          retention-days: 30
+          retention-days: 3
 
   release:
     name: GitHub release

@@ -4,7 +4,10 @@
 #include <functional>
 #include <memory>
 #include "project/Project.h"
+#include "BinaryData.h"
 #include "ui/LevelMeter.h"
+#include "ui/TakesButton.h"
+#include "ui/ToolbarButton.h"
 
 namespace ts9
 {
@@ -46,7 +49,7 @@ struct ViewSettings
     }
 };
 
-/** One track: a header on the left (name, REC/MUTE/SOLO, Takes, expand) and a lane.
+/** One track: a header on the left (name and track height button, level meter, REC/MUTE/SOLO, Takes) and a lane.
 
     In the lane, a clip can be selected by clicking it, moved by dragging its body
     and trimmed by dragging its left or right edge. On the selected clip, the square
@@ -58,6 +61,7 @@ public:
     static constexpr int headerWidth = 212;
     static constexpr int baseHeight  = 64;
     static constexpr int takeLaneHeight = 44;
+    static constexpr int takeIndent = 16;      // the Takes block starts this far in from the left edge of the header
 
     TrackRow (Project&, const ViewSettings&, int activeIndex);
 
@@ -137,9 +141,12 @@ private:
     std::vector<Clip> dragBefore;         // the whole clip list when the drag started (for undo)
 
     juce::Label nameLabel;
-    juce::TextButton recButton { "R" }, muteButton { "M" }, soloButton { "S" },
-                     takesButton { "Takes" }, expandButton { "+" };
-    std::vector<std::unique_ptr<juce::TextButton>> useTakeButtons, deleteTakeButtons;   // one pair per take lane
+    juce::TextButton recButton { "R" }, muteButton { "M" }, soloButton { "S" };
+    // Takes (picture + "N/16") and the track height button (TrackExpand when normal, TrackNormal when expanded).
+    TakesButton takesButton { "Show / hide the takes", BinaryData::Takes_png, BinaryData::Takes_pngSize };
+    ToolbarButton expandButton { "Expand the track height", BinaryData::TrackNormal_png, BinaryData::TrackNormal_pngSize,
+                                 BinaryData::TrackExpand_png, BinaryData::TrackExpand_pngSize };
+    std::vector<std::unique_ptr<ToolbarButton>> useTakeButtons, deleteTakeButtons;   // one pair per take lane (pictures)
     LevelMeter meter;
     float heldLevel[2] = { 0.0f, 0.0f };   // meter ballistics: instant attack, quick fall
 };
