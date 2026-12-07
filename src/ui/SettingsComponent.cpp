@@ -77,7 +77,7 @@ public:
             addAndMakeVisible (c);
 
         refresh();
-        setSize (640, 600);
+        setSize (640, 690);
     }
 
     void refresh()
@@ -118,7 +118,10 @@ public:
     {
         auto b = getLocalBounds().reduced (16, 12);
 
-        selector.setBounds (b.removeFromTop (330));
+        // The device selector sizes itself to its content (its height depends on the font), so everything below
+        // it follows its real bottom edge; a fixed height made the status text overlap the buffer size row.
+        selector.setBounds (b.getX(), b.getY(), b.getWidth(), 330);
+        b.removeFromTop (selector.getHeight() + 8);
         statusLabel.setBounds (b.removeFromTop (34));
         b.removeFromTop (10);
 
@@ -467,7 +470,7 @@ SettingsComponent::SettingsComponent (AudioEngine& e, AppSettings& s, Model mode
     addAndMakeVisible (tabs);
 
     engine.getDeviceManager().addChangeListener (this);
-    setSize (640, 640);
+    setSize (640, 730);
 }
 
 SettingsComponent::~SettingsComponent()

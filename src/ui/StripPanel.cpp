@@ -33,7 +33,7 @@ void setUpLabel (juce::Label& label, const juce::String& text)
 
 StripPanel::StripPanel()
 {
-    static const char* names[numStripModules] = { "Tape Saturation", "Gain", "Gate / Expander", "Compressor", "5 Band EQ", "Limiter" };
+    static const char* names[numStripModules] = { "Tape Saturation", "Track Gain", "Gate / Expander", "Compressor", "EQ", "Limiter" };
 
     heading.setText ("CHANNEL STRIP", juce::dontSendNotification);
     heading.setColour (juce::Label::textColourId, colours::mutedText);
@@ -46,22 +46,28 @@ StripPanel::StripPanel()
 
     for (size_t i = 0; i < moduleButtons.size(); ++i)
     {
-        moduleButtons[i].setButtonText (names[i]);
-        moduleButtons[i].setToggleState (true, juce::dontSendNotification);
-        moduleButtons[i].onClick = [this, i]
+        moduleButtons[i] = std::make_unique<ToggleSwitch> (names[i], true);
+        moduleButtons[i]->setToggleState (true, juce::dontSendNotification);
+        moduleButtons[i]->onClick = [this, i]
         {
-            current.enabled[i] = moduleButtons[i].getToggleState();
+            current.enabled[i] = moduleButtons[i]->getToggleState();
             settingsEdited();
         };
-        content.addAndMakeVisible (moduleButtons[i]);
+        content.addAndMakeVisible (*moduleButtons[i]);
     }
 
-    bypassAllButton.onClick = [this]
+    // The Channel Strip switch is the opposite of "bypass all": on = the strip is active.
+    channelStripButton.setToggleState (true, juce::dontSendNotification);
+    channelStripButton.onClick = [this]
     {
-        current.bypassAll = bypassAllButton.getToggleState();
+        current.bypassAll = ! channelStripButton.getToggleState();
         settingsEdited();
     };
-    addAndMakeVisible (bypassAllButton);
+    addAndMakeVisible (channelStripButton);
+
+    detectorHighPassButton.setTooltip ("Gate detector high-pass, 120 Hz");
+    eqHighPassButton.setTooltip ("High-pass (low cut), 80 Hz, 12 dB/oct");
+    phaseInvertButton.setTooltip ("Invert the phase (polarity)");
 
     setUpLabel (driveLabel, "Drive");
     setUpLabel (toneLabel, "Tone");
@@ -298,9 +304,9 @@ void StripPanel::setTrack (const TrackInfo& track, const DeviceProfile& profile)
 void StripPanel::showSettings()
 {
     for (size_t i = 0; i < moduleButtons.size(); ++i)
-        moduleButtons[i].setToggleState (current.enabled[i], juce::dontSendNotification);
+        moduleButtons[i]->setToggleState (current.enabled[i], juce::dontSendNotification);
 
-    bypassAllButton.setToggleState (current.bypassAll, juce::dontSendNotification);
+    channelStripButton.setToggleState (! current.bypassAll, juce::dontSendNotification);
     driveSlider.setValue (current.tapeDriveDb, juce::dontSendNotification);
     toneSlider.setValue (current.tapeTone * 100.0, juce::dontSendNotification);
     gainSlider.setValue (current.clipGainDb, juce::dontSendNotification);
@@ -396,7 +402,7 @@ void StripPanel::updateEnabledStates()
     }
 
     for (auto& button : moduleButtons)
-        button.setAlpha (current.bypassAll ? 0.5f : 1.0f);
+        button->setAlpha (current.bypassAll ? 0.5f : 1.0f);
 }
 
 void StripPanel::settingsEdited()
@@ -405,6 +411,15 @@ void StripPanel::settingsEdited()
 
     if (onSettingsChanged)
         onSettingsChanged (current);
+}
+
+void StripPanel::Content::paint (juce::Graphics& g)
+{
+    // Each module sits in a rounded rectangle with a 1 px orange outline, so its controls stay together.
+    g.setColour (colours::accent);
+
+    for (const auto& frame : moduleFrames)
+        g.drawRoundedRectangle (frame.toFloat().reduced (0.5f), 9.0f, 1.0f);
 }
 
 void StripPanel::paint (juce::Graphics& g)
@@ -417,7 +432,7 @@ void StripPanel::resized()
     auto b = getLocalBounds().reduced (10);
     heading.setBounds (b.removeFromTop (20));
     trackLabel.setBounds (b.removeFromTop (28));
-    bypassAllButton.setBounds (b.removeFromTop (28));
+    channelStripButton.setBounds (b.removeFromTop (30));
     b.removeFromTop (6);
 
     viewport.setBounds (getLocalBounds().withTop (b.getY()));
@@ -430,13 +445,17 @@ void StripPanel::resized()
 /** Places the controls of every module in the scrolling area and returns the height they need. */
 int StripPanel::layoutContent (int width)
 {
-    const int pad = 10;
+    const int margin = 6;          // between the panel edge and a module's outline
+    const int framePad = 14;       // between a module's outline and its controls
     const int labelWidth = 52;
-    int y = 2;
+    int y = 4;
+    int frameTop = 0;
+
+    content.moduleFrames.clear();
 
     const auto row = [&] (int height)
     {
-        juce::Rectangle<int> r (pad, y, width - 2 * pad, height);
+        juce::Rectangle<int> r (margin + framePad, y, width - 2 * (margin + framePad), height);
         y += height;
         return r;
     };
@@ -448,38 +467,56 @@ int StripPanel::layoutContent (int width)
         control.setBounds (r);
     };
 
+    const auto beginModule = [&]
+    {
+        frameTop = y;
+        y += 8;
+    };
+
+    const auto endModule = [&]
+    {
+        y += 8;
+        content.moduleFrames.push_back ({ margin, frameTop, width - 2 * margin, y - frameTop });
+        y += 8;
+    };
+
     // Tape Saturation
-    moduleButtons[0].setBounds (row (32));
+    beginModule();
+    moduleButtons[0]->setBounds (row (32));
     labelledRow (driveLabel, driveSlider);
     labelledRow (toneLabel, toneSlider);
-    y += 4;
+    endModule();
 
-    // Gain
-    moduleButtons[1].setBounds (row (32));
+    // Track Gain
+    beginModule();
+    moduleButtons[1]->setBounds (row (32));
     labelledRow (gainLabel, gainSlider);
     phaseInvertButton.setBounds (row (26));
-    y += 4;
+    endModule();
 
     // Gate / Expander: the gain reduction meter sits just above Threshold.
-    moduleButtons[2].setBounds (row (32));
+    beginModule();
+    moduleButtons[2]->setBounds (row (32));
     labelledRow (gateMeterLabel, gateMeter);
     labelledRow (thresholdLabel, thresholdSlider);
     labelledRow (ratioLabel, ratioSlider);
     detectorHighPassButton.setBounds (row (26));
-    y += 4;
+    endModule();
 
     // Compressor: the gain reduction meter sits just above Threshold.
-    moduleButtons[3].setBounds (row (32));
+    beginModule();
+    moduleButtons[3]->setBounds (row (32));
     labelledRow (compMeterLabel, compMeter);
     labelledRow (compThresholdLabel, compThresholdSlider);
     labelledRow (compRatioLabel, compRatioSlider);
     labelledRow (compAttackLabel, compAttackSlider);
     labelledRow (compReleaseLabel, compReleaseSlider);
     labelledRow (compMakeupLabel, compMakeupSlider);
-    y += 4;
+    endModule();
 
-    // 5 Band EQ: the high-pass box, then four bands, each with a caption, Freq and Gain.
-    moduleButtons[4].setBounds (row (32));
+    // EQ: the low cut switch, then four bands, each with a caption, Freq and Gain.
+    beginModule();
+    moduleButtons[4]->setBounds (row (32));
     eqHighPassButton.setBounds (row (26));
 
     for (size_t i = 0; i < 4; ++i)
@@ -490,13 +527,16 @@ int StripPanel::layoutContent (int width)
         y += 2;
     }
 
-    y += 2;
+    endModule();
 
     // Limiter: the gain reduction meter sits just above Ceiling.
-    moduleButtons[5].setBounds (row (32));
+    beginModule();
+    moduleButtons[5]->setBounds (row (32));
     labelledRow (limiterMeterLabel, limiterMeter);
     labelledRow (limiterCeilingLabel, limiterCeilingSlider);
+    endModule();
 
-    return y + pad;
+    content.repaint();
+    return y;
 }
 } // namespace ts9

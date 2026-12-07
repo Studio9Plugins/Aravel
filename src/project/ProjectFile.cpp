@@ -17,11 +17,11 @@ juce::File getProjectFile (const juce::File& folder)
     juce::File only;
     int count = 0;
 
-    for (const auto& f : folder.findChildFiles (juce::File::findFiles, false, "*.json"))
+    for (const auto& f : folder.findChildFiles (juce::File::findFiles, false, juce::String ("*") + songFileExtension))
     {
         const auto name = f.getFileName();
 
-        if (name.endsWithIgnoreCase (".autosave.json") || name.endsWithIgnoreCase (".damaged.json"))
+        if (name.endsWithIgnoreCase (autosaveSuffix) || name.endsWithIgnoreCase (damagedSuffix))
             continue;
 
         only = f;
@@ -31,7 +31,7 @@ juce::File getProjectFile (const juce::File& folder)
     return count == 1 ? only : primary;
 }
 
-juce::File getAutosaveFile (const juce::File& folder)   { return folder.getChildFile (folder.getFileName() + ".autosave.json"); }
+juce::File getAutosaveFile (const juce::File& folder)   { return folder.getChildFile (folder.getFileName() + autosaveSuffix); }
 
 /** A folder got a new name (renamed, copied or moved): the song files inside take the new name too. */
 static void renameSongFiles (const juce::File& folder, const juce::String& oldName)
@@ -41,7 +41,7 @@ static void renameSongFiles (const juce::File& folder, const juce::String& oldNa
     if (oldName == newName)
         return;
 
-    for (const char* suffix : { ".json", ".json.bak", ".autosave.json" })
+    for (const juce::String& suffix : { juce::String (songFileExtension), juce::String (songFileExtension) + ".bak", juce::String (autosaveSuffix) })
     {
         const auto from = folder.getChildFile (oldName + suffix);
         const auto to = folder.getChildFile (newName + suffix);

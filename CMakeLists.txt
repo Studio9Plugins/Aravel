@@ -4,7 +4,7 @@ cmake_minimum_required(VERSION 3.22)
 # ignores it and builds for the version of the SDK that is installed.
 set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "Minimum macOS version")
 
-project(Aravel VERSION 0.1.6 LANGUAGES C CXX)
+project(Aravel VERSION 0.1.8 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -108,7 +108,7 @@ if(TS9_BUILD_APP)
     endforeach()
     # Header toolbar images (Resources/assets/): one picture each, Snap has an On and an Off picture.
     set(TS9_TOOLBAR_IMAGES
-        SnapOn SnapOff Split Merge Delete Undo Redo Copy Paste ZoomIn ZoomOut ZoomFit)
+        SnapOn SnapOff Split Merge Delete Undo Redo Copy Paste ZoomIn ZoomOut ZoomFit Duplicate ToggleOn ToggleOff)
     # Track header images: height button (TrackExpand = normal, TrackNormal = expanded), Takes, Use / Delete Take.
     set(TS9_TRACK_IMAGES
         TrackExpand TrackNormal Takes TakeUse TakeDelete)

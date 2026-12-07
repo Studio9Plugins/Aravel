@@ -7,9 +7,9 @@ namespace ts9
 {
 /** The song (project) folder: saving and loading. A song is a folder with
 
-        <Name>.json     the edit list (versioned JSON), named like the folder: tempo, markers, tracks, clips, takes
-        <Name>.json.bak the version before the last save
-        <Name>.autosave.json   the autosave (see saveAutosave)
+        <Name>.aravel   the edit list (versioned JSON), named like the folder: tempo, markers, tracks, clips, takes
+        <Name>.aravel.bak the version before the last save
+        <Name>.autosave.aravel the autosave (see saveAutosave)
         audio/          the recorded WAV files (take-.../, merge-.../)
 
     The audio files are never changed or deleted by saving. Clip files inside the project folder are stored relative to
@@ -18,15 +18,17 @@ namespace ts9
 namespace projectfile
 {
 constexpr int formatVersion = 1;   // the "model" field is optional (a file without it is a Model 12 project)
-inline constexpr const char* songFileExtension = ".json";
+inline constexpr const char* songFileExtension = ".aravel";            // the content is JSON; earlier .json song files are not read
+inline constexpr const char* autosaveSuffix = ".autosave.aravel";
+inline constexpr const char* damagedSuffix = ".damaged.aravel";
 inline constexpr const char* audioFolderName = "audio";
 
-/** <folder>/<folder name>.json. When that file is missing (the folder was renamed outside the app) and the folder
-    holds exactly one other .json file (not an autosave or a damaged copy), that file is returned instead; a save
+/** <folder>/<folder name>.aravel. When that file is missing (the folder was renamed outside the app) and the folder
+    holds exactly one other .aravel file (not an autosave or a damaged copy), that file is returned instead; a save
     then writes the right name and removes the old one. */
 juce::File getProjectFile (const juce::File& folder);
 juce::File getAudioFolder (const juce::File& folder);
-/** <folder>/<folder name>.autosave.json */
+/** <folder>/<folder name>.autosave.aravel */
 juce::File getAutosaveFile (const juce::File& folder);
 
 /** True when the folder holds a song file (see getProjectFile). */
@@ -51,13 +53,13 @@ struct LoadResult
     edited by hand cannot put the project in a state that the editor cannot handle. */
 LoadResult fromJsonString (const juce::String& text, const juce::File& folder, Project& out);
 
-/** Writes <Name>.json (and the audio folder). The previous file is kept as <Name>.json.bak. A successful save
+/** Writes <Name>.aravel (and the audio folder). The previous file is kept as <Name>.aravel.bak. A successful save
     also deletes the autosave file: the saved project is the newest state again. */
 bool save (const Project&, const juce::File& folder, double sampleRate, juce::String& error);
 
 LoadResult load (const juce::File& folder, Project& out);
 
-/** Autosave: the same content as the song file, written to <Name>.autosave.json next to it. The song file itself is
+/** Autosave: the same content as the song file, written to <Name>.autosave.aravel next to it. The song file itself is
     only ever written by an explicit save, so the autosave can offer to recover work after a crash without
     replacing what the user saved. */
 bool saveAutosave (const Project&, const juce::File& folder, double sampleRate, juce::String& error);

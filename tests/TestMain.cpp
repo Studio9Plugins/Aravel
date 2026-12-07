@@ -2864,14 +2864,14 @@ struct ProjectFileTests : public juce::UnitTest
             expect (projectfile::isProjectFolder (proj));
             expect (projectfile::getAudioFolder (proj).isDirectory());
             expect (! projectfile::isProjectFolder (root));
-            expect (projectfile::getProjectFile (proj).getFileName() == "disk.json");   // named like the folder
-            expect (! proj.getChildFile ("disk.json.bak").exists());
+            expect (projectfile::getProjectFile (proj).getFileName() == "disk.aravel");   // named like the folder
+            expect (! proj.getChildFile ("disk.aravel.bak").exists());
 
             Project d;
             d.tempo.bpm = 90.0;
             d.getTrack (1).name = "Snare";
             expect (projectfile::save (d, proj, 44100.0, err));
-            expect (proj.getChildFile ("disk.json.bak").existsAsFile());   // the previous version is kept
+            expect (proj.getChildFile ("disk.aravel.bak").existsAsFile());   // the previous version is kept
 
             Project loaded;
             const auto lr = projectfile::load (proj, loaded);
@@ -3014,23 +3014,23 @@ struct ProjectFileTests : public juce::UnitTest
         {
             const auto a = root.getChildFile ("reloc-a");
             touch (a.getChildFile ("audio/f.wav"));
-            expect (a.getChildFile ("reloc-a.json").replaceWithText ("{}"));
+            expect (a.getChildFile ("reloc-a.aravel").replaceWithText ("{}"));
             const auto b = root.getChildFile ("reloc-b");
             const auto c = root.getChildFile ("reloc-c");
             juce::String err;
 
             expect (projectfile::relocateFolder (a, b, true, err));   // copy
             expect (a.isDirectory());
-            expect (a.getChildFile ("reloc-a.json").existsAsFile());
+            expect (a.getChildFile ("reloc-a.aravel").existsAsFile());
             expect (b.getChildFile ("audio/f.wav").existsAsFile());
-            expect (b.getChildFile ("reloc-b.json").existsAsFile());     // the song file takes the new folder's name
-            expect (! b.getChildFile ("reloc-a.json").exists());
+            expect (b.getChildFile ("reloc-b.aravel").existsAsFile());     // the song file takes the new folder's name
+            expect (! b.getChildFile ("reloc-a.aravel").exists());
 
             expect (projectfile::relocateFolder (a, c, false, err));  // move
             expect (! a.exists());
             expect (c.getChildFile ("audio/f.wav").existsAsFile());
-            expect (c.getChildFile ("reloc-c.json").existsAsFile());
-            expect (! c.getChildFile ("reloc-a.json").exists());
+            expect (c.getChildFile ("reloc-c.aravel").existsAsFile());
+            expect (! c.getChildFile ("reloc-a.aravel").exists());
 
             err = {};
             expect (! projectfile::relocateFolder (c, b, false, err));   // the target exists
@@ -3067,7 +3067,7 @@ struct ProjectFileTests : public juce::UnitTest
             p.getTrack (0).name = "Changed";
             expect (projectfile::saveAutosave (p, folder, 44100.0, error));
             expect (projectfile::getAutosaveFile (folder).existsAsFile());
-            expectEquals (projectfile::getAutosaveFile (folder).getFileName(), juce::String ("autosave-a.autosave.json"));
+            expectEquals (projectfile::getAutosaveFile (folder).getFileName(), juce::String ("autosave-a.autosave.aravel"));
 
             Project onDisk;
             expect (projectfile::load (folder, onDisk).ok);
@@ -3121,34 +3121,34 @@ struct ProjectFileTests : public juce::UnitTest
             const auto song = root.getChildFile ("Song Names").getChildFile ("Let It Be");
             juce::String err;
             expect (projectfile::createEmptyProject (song, Model::model12, err));
-            expect (song.getChildFile ("Let It Be.json").existsAsFile());
-            expectEquals (projectfile::getProjectFile (song).getFileName(), juce::String ("Let It Be.json"));
+            expect (song.getChildFile ("Let It Be.aravel").existsAsFile());
+            expectEquals (projectfile::getProjectFile (song).getFileName(), juce::String ("Let It Be.aravel"));
             expect (projectfile::isProjectFolder (song));
 
-            // The folder was renamed outside the app: the one other .json file is used, and a save fixes the name.
-            expect (song.getChildFile ("Let It Be.json").moveFileTo (song.getChildFile ("old name.json")));
-            expectEquals (projectfile::getProjectFile (song).getFileName(), juce::String ("old name.json"));
+            // The folder was renamed outside the app: the one other .aravel file is used, and a save fixes the name.
+            expect (song.getChildFile ("Let It Be.aravel").moveFileTo (song.getChildFile ("old name.aravel")));
+            expectEquals (projectfile::getProjectFile (song).getFileName(), juce::String ("old name.aravel"));
             expect (projectfile::isProjectFolder (song));
 
             Project p;
             expect (projectfile::load (song, p).ok);
             expect (projectfile::save (p, song, 44100.0, err));
-            expect (song.getChildFile ("Let It Be.json").existsAsFile());
-            expect (! song.getChildFile ("old name.json").exists());
-            expect (song.getChildFile ("Let It Be.json.bak").existsAsFile());
+            expect (song.getChildFile ("Let It Be.aravel").existsAsFile());
+            expect (! song.getChildFile ("old name.aravel").exists());
+            expect (song.getChildFile ("Let It Be.aravel.bak").existsAsFile());
 
-            // Two other .json files and none with the right name: not a song folder.
+            // Two other .aravel files and none with the right name: not a song folder.
             const auto unclear = root.getChildFile ("Song Names").getChildFile ("Unclear");
             expect (unclear.createDirectory().wasOk());
-            expect (unclear.getChildFile ("a.json").replaceWithText ("{}"));
-            expect (unclear.getChildFile ("b.json").replaceWithText ("{}"));
+            expect (unclear.getChildFile ("a.aravel").replaceWithText ("{}"));
+            expect (unclear.getChildFile ("b.aravel").replaceWithText ("{}"));
             expect (! projectfile::isProjectFolder (unclear));
 
             // An autosave or a damaged copy is not a song file.
             const auto onlyAutosave = root.getChildFile ("Song Names").getChildFile ("OnlyAutosave");
             expect (onlyAutosave.createDirectory().wasOk());
-            expect (onlyAutosave.getChildFile ("OnlyAutosave.autosave.json").replaceWithText ("{}"));
-            expect (onlyAutosave.getChildFile ("OnlyAutosave.damaged.json").replaceWithText ("{}"));
+            expect (onlyAutosave.getChildFile ("OnlyAutosave.autosave.aravel").replaceWithText ("{}"));
+            expect (onlyAutosave.getChildFile ("OnlyAutosave.damaged.aravel").replaceWithText ("{}"));
             expect (! projectfile::isProjectFolder (onlyAutosave));
         }
 
@@ -3224,8 +3224,8 @@ struct ProjectFileTests : public juce::UnitTest
             expect (projectfile::renameFolder (projDir, "New Name", renamed, error));
             expectEquals (renamed.getFileName(), juce::String ("New Name"));
             expect (! projDir.exists());
-            expect (renamed.getChildFile ("New Name.json").existsAsFile());   // the song file is renamed with the folder
-            expect (! renamed.getChildFile ("Old Name.json").exists());
+            expect (renamed.getChildFile ("New Name.aravel").existsAsFile());   // the song file is renamed with the folder
+            expect (! renamed.getChildFile ("Old Name.aravel").exists());
             expect (renamed.getChildFile ("audio/take-1/track-01.wav").existsAsFile());
 
             Project p;

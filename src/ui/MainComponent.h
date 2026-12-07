@@ -13,6 +13,7 @@
 #include "ui/StripPanel.h"
 #include "ui/TrackArea.h"
 #include "ui/ToolWindow.h"
+#include "ui/Logo.h"
 #include "ui/ToolbarButton.h"
 #include "ui/TransportButton.h"
 #include "BinaryData.h"
@@ -49,7 +50,7 @@ private:
     juce::PopupMenu getMenuForIndex (int topLevelMenuIndex, const juce::String& menuName) override;
     void menuItemSelected (int menuItemID, int topLevelMenuIndex) override;
 
-    // Song (project) folder (<Name>/<Name>.json + audio/)
+    // Song (project) folder (<Name>/<Name>.aravel + audio/)
     void openStartupProject();
     void cleanUnusedFiles();
     void performCleanUnusedFiles();
@@ -124,13 +125,13 @@ private:
 
     AppSettings settings { AppSettings::getDefaultFile() };   // kept between runs
     Project project;
-    juce::File projectFolder { apppaths::getScratchProjectFolder() };   // the open song: <Name>.json + audio/
+    juce::File projectFolder { apppaths::getScratchProjectFolder() };   // the open song: <Name>.aravel + audio/
     juce::int64 savedFingerprint = 0;      // projectfile::fingerprint at the last save or load
     bool projectDirty = false;             // changes since then
     juce::int64 currentFingerprint = 0;    // projectfile::fingerprint at the last dirty check
     bool autosaveArmed = false;            // the autosave timer is running (there are unsaved changes)
     juce::uint32 autosaveDueMs = 0;        // juce::Time::getMillisecondCounter() when the autosave is due
-    bool autosaveOnDisk = false;           // project.autosave.json holds the state with autosavedFingerprint
+    bool autosaveOnDisk = false;           // project.autosave.aravel holds the state with autosavedFingerprint
     juce::int64 autosavedFingerprint = 0;
     double projectSampleRate = 0.0;        // the rate of the clip positions in the open project (0 = not known yet)
     int dirtyTick = 0;
@@ -139,8 +140,9 @@ private:
     InternalTransport transport;
     AudioEngine engine { transport };
 
-    juce::Label title, deviceLabel;
-    // Header toolbar, left to right: Undo | Redo | | Snap on/off | Grid size | | Copy | Paste | Delete | Split | Merge | |
+    Logo logo;
+    juce::Label deviceLabel;
+    // Header toolbar, left to right: Undo | Redo | | Snap on/off | Grid size | | Copy | Paste | Duplicate | Delete | Split | Merge | |
     // Zoom in | Zoom out | Zoom fit. The buttons show pictures (Resources/assets) and have tooltips; the Snap
     // button's state picks its picture.
     ToolbarButton undoButton { "Undo (Ctrl+Z)", BinaryData::Undo_png, BinaryData::Undo_pngSize },
@@ -151,6 +153,7 @@ private:
     juce::ComboBox snapBox;   // the grid size: no tooltip
     ToolbarButton copyButton   { "Copy clip (Ctrl+C)", BinaryData::Copy_png, BinaryData::Copy_pngSize },
                   pasteButton  { "Paste clip at the playhead (Ctrl+V)", BinaryData::Paste_png, BinaryData::Paste_pngSize },
+                  duplicateButton { "Duplicate clip (Ctrl+D)", BinaryData::Duplicate_png, BinaryData::Duplicate_pngSize },
                   deleteButton { "Delete clip (Del)", BinaryData::Delete_png, BinaryData::Delete_pngSize },
                   splitButton  { "Split clip at playhead (S)", BinaryData::Split_png, BinaryData::Split_pngSize },
                   mergeButton  { "Merge clips of the selected track", BinaryData::Merge_png, BinaryData::Merge_pngSize };

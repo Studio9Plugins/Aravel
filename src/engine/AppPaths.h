@@ -7,7 +7,7 @@ namespace ts9
     Aravel-12 from 0.0.20 to 0.0.24; since 0.0.25 it is Aravel (by Studio9).
 
     Documents/Aravel/
-        Song/<Name>/<Name>.json     one folder per song (see projectfile)
+        Song/<Name>/<Name>.aravel    one folder per song (see projectfile)
         Preset/<Name>.json          planned: presets
         Template/<Name>.json        planned: templates                                                           */
 namespace apppaths

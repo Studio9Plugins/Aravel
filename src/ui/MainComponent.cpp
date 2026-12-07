@@ -33,9 +33,7 @@ static void styleLabel (juce::Label& l, float size, juce::Colour c, juce::Justif
 
 MainComponent::MainComponent()
 {
-    title.setText (apppaths::productName, juce::dontSendNotification);
-    styleLabel (title, 16.0f, colours::accent);
-    addAndMakeVisible (title);
+    addAndMakeVisible (logo);   // ARAVEL - MTR by Studio9
 
     styleLabel (deviceLabel, 12.0f, colours::mutedText, juce::Justification::centredRight);
     addAndMakeVisible (deviceLabel);
@@ -75,8 +73,10 @@ MainComponent::MainComponent()
     copyButton.onClick = [this] { copySelectedClip(); };
     pasteButton.onClick = [this] { pasteClip(); };
     pasteButton.setEnabled (false);
+    duplicateButton.onClick = [this] { duplicateSelectedClip(); };
     addAndMakeVisible (copyButton);
     addAndMakeVisible (pasteButton);
+    addAndMakeVisible (duplicateButton);
 
     // Zoom: the same actions as the + / - keys and Ctrl+wheel; Fit zooms to the song.
     zoomInButton.onClick = [this] { trackArea.zoomBy (1.5); };
@@ -89,7 +89,7 @@ MainComponent::MainComponent()
     for (auto* separator : { &separatorHistory, &separatorSnap, &separatorClips, &separatorZoom })
         addAndMakeVisible (*separator);
 
-    for (auto* button : { &copyButton, &pasteButton, &zoomInButton, &zoomOutButton, &zoomFitButton })
+    for (auto* button : { &copyButton, &pasteButton, &duplicateButton, &zoomInButton, &zoomOutButton, &zoomFitButton })
         button->setWantsKeyboardFocus (false);
 
     setWantsKeyboardFocus (true);
@@ -823,8 +823,8 @@ void MainComponent::resized()
         menuBar->setBounds (b.removeFromTop (menuBarHeight));
 
     auto header = b.removeFromTop (headerHeight).reduced (16, 0);
-    title.setBounds (header.removeFromLeft (200));
-    // Undo | Redo | | Snap on/off | Grid size | | Copy | Paste | Delete | Split | Merge | | Zoom in | Zoom out | Zoom fit
+    logo.setBounds (header.removeFromLeft (230));
+    // Undo | Redo | | Snap on/off | Grid size | | Copy | Paste | Duplicate | Delete | Split | Merge | | Zoom in | Zoom out | Zoom fit
     constexpr int iconSize = 32;
     auto placeIcon = [&] (juce::Component& c, int gapAfter)
     {
@@ -846,6 +846,7 @@ void MainComponent::resized()
     placeSeparator (separatorSnap);
     placeIcon (copyButton, 6);
     placeIcon (pasteButton, 6);
+    placeIcon (duplicateButton, 6);
     placeIcon (deleteButton, 6);
     placeIcon (splitButton, 6);
     placeIcon (mergeButton, 0);
@@ -1659,7 +1660,7 @@ void MainComponent::menuItemSelected (int menuItemID, int)
 }
 
 // =========================================================================================================
-// Song (project) folder: <Name>/<Name>.json + audio/
+// Song (project) folder: <Name>/<Name>.aravel + audio/
 // =========================================================================================================
 
 bool MainComponent::isRecordingNow()
@@ -1726,7 +1727,7 @@ void MainComponent::updateDirtyState()
     updateTitle();
 }
 
-/** Autosave: when there are unsaved changes, a copy of the project is written to project.autosave.json once the
+/** Autosave: when there are unsaved changes, a copy of the project is written to project.autosave.aravel once the
     chosen interval has passed (the interval starts with the first change after a save or an earlier autosave).
     The song file is never touched. Not while recording. The file is deleted by Save, by "Don't save", and when the
     changes are undone back to the saved state. */
@@ -1878,7 +1879,7 @@ void MainComponent::openStartupProject()
         }
 
         // Damaged: keep the file for inspection and start again.
-        projectfile::getProjectFile (scratch).moveFileTo (scratch.getChildFile (scratch.getFileName() + ".damaged.json"));
+        projectfile::getProjectFile (scratch).moveFileTo (scratch.getChildFile (scratch.getFileName() + projectfile::damagedSuffix));
     }
 
     // Nothing to reopen: the first start asks for the mixer model (or an existing project).
@@ -2442,7 +2443,7 @@ void MainComponent::openProject()
 
                 if (! projectfile::isProjectFolder (folder))
                 {
-                    const auto message = "\"" + folder.getFileName() + "\" is not a song folder (it has no \"" + folder.getFileName() + ".json\" file).";
+                    const auto message = "\"" + folder.getFileName() + "\" is not a song folder (it has no \"" + folder.getFileName() + projectfile::songFileExtension + "\" file).";
                     safe->infoLabel.setText (message, juce::dontSendNotification);
                     showWarning ("Not a project folder", message);
                     return;
