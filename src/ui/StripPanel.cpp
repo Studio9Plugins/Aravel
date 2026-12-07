@@ -37,7 +37,7 @@ StripPanel::StripPanel()
 
     heading.setText ("CHANNEL STRIP", juce::dontSendNotification);
     heading.setColour (juce::Label::textColourId, colours::mutedText);
-    heading.setFont (juce::FontOptions (11.0f));
+    heading.setFont (juce::FontOptions (12.0f));
     addAndMakeVisible (heading);
 
     trackLabel.setColour (juce::Label::textColourId, colours::text);
@@ -66,7 +66,7 @@ StripPanel::StripPanel()
     addAndMakeVisible (channelStripButton);
 
     detectorHighPassButton.setTooltip ("Gate detector high-pass, 120 Hz");
-    eqHighPassButton.setTooltip ("High-pass (low cut), 80 Hz, 12 dB/oct");
+    eqHighPassButton.setTooltip ("Low Cut, 80 Hz, 12 dB/oct");
     phaseInvertButton.setTooltip ("Invert the phase (polarity)");
 
     setUpLabel (driveLabel, "Drive");

@@ -17,7 +17,7 @@ public:
         text.setJustification (juce::Justification::centredLeft);
         text.setWordWrap (juce::AttributedString::none);
         text.append ("ARAVEL - MTR", juce::FontOptions (17.0f, juce::Font::bold), colours::accent);
-        text.append ("  by Studio9", juce::FontOptions (11.0f), colours::mutedText);
+        text.append ("  by Studio9", juce::FontOptions (12.0f), colours::mutedText);
         text.draw (g, getLocalBounds().toFloat());
     }
 };
