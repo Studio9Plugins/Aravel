@@ -2,6 +2,7 @@
 #include <cmath>
 #include <cstring>
 #include <functional>
+#include <iostream>
 #include <vector>
 #include <juce_core/juce_core.h>
 #include <juce_audio_basics/juce_audio_basics.h>
@@ -5257,8 +5258,8 @@ struct StripPresetTests : public juce::UnitTest
             expect (odd.isNotEmpty() && ! odd.containsAnyOf ("/\\:*?\"<>|"));
 
             expectEquals (strippreset::cleanName (juce::String::repeatedString ("x", 200)).length(), strippreset::maxNameLength);
-            expect (strippreset::getPresetFile (juce::File ("/tmp"), "Vocal").getFileName() == "Vocal.preset");
-            expectEquals (strippreset::getDisplayName (juce::File ("/tmp/Vocal Warm.preset")), juce::String ("Vocal Warm"));
+            expect (strippreset::getPresetFile (juce::File::getSpecialLocation (juce::File::tempDirectory), "Vocal").getFileName() == "Vocal.preset");
+            expectEquals (strippreset::getDisplayName (juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("Vocal Warm.preset")), juce::String ("Vocal Warm"));
         }
 
         beginTest ("Saving, listing, replacing and loading preset files");
@@ -5348,7 +5349,10 @@ struct SongTemplateTests : public juce::UnitTest
         auto tracksVar = root.getProperty ("tracks", juce::var());
         juce::Array<juce::var> tracks = *tracksVar.getArray();
         edit (*root.getDynamicObject(), tracks);
-        root.getDynamicObject()->setProperty ("tracks", tracks);
+
+        if (root.getDynamicObject()->hasProperty ("tracks"))   // (an edit may have removed the list on purpose)
+            root.getDynamicObject()->setProperty ("tracks", tracks);
+
         return juce::JSON::toString (root);
     }
 
@@ -5497,8 +5501,8 @@ struct SongTemplateTests : public juce::UnitTest
             expectEquals (songtemplate::cleanName ("Band.preset"), juce::String ("Band.preset"));   // another extension is just part of the name
             expectEquals (songtemplate::cleanName ("..."), juce::String());
             expectEquals (songtemplate::cleanName ("lpt1"), juce::String());
-            expect (songtemplate::getTemplateFile (juce::File ("/tmp"), "Band").getFileName() == "Band.template");
-            expectEquals (songtemplate::getDisplayName (juce::File ("/tmp/Band.template")), juce::String ("Band"));
+            expect (songtemplate::getTemplateFile (juce::File::getSpecialLocation (juce::File::tempDirectory), "Band").getFileName() == "Band.template");
+            expectEquals (songtemplate::getDisplayName (juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("Band.template")), juce::String ("Band"));
         }
 
         beginTest ("Saving, listing, replacing and loading template files");
@@ -5580,15 +5584,44 @@ static MergeClipsTests mergeClipsTests;
 static LivePeaksTests livePeaksTests;
 static EditHistoryTests editHistoryTests;
 
+namespace
+{
+/** The JUCE unit test runner logs to the debugger only on Windows: send it to the console too, so that CI shows
+    which test and which check failed. */
+struct ConsoleLogger : public juce::Logger
+{
+    void logMessage (const juce::String& message) override
+    {
+        std::cout << message << std::endl;
+    }
+};
+} // namespace
+
 int main()
 {
+    ConsoleLogger logger;
+    juce::Logger::setCurrentLogger (&logger);
+
     juce::UnitTestRunner runner;
     runner.setAssertOnFailure (false);
     runner.runTestsInCategory ("ts9");
 
     int failures = 0;
     for (int i = 0; i < runner.getNumResults(); ++i)
-        failures += runner.getResult (i)->failures;
+    {
+        const auto* result = runner.getResult (i);
+        failures += result->failures;
 
+        if (result->failures > 0)
+        {
+            std::cout << "FAILED: " << result->unitTestName << " / " << result->subcategoryName << ": " << result->failures << " failed check(s)" << std::endl;
+
+            for (const auto& message : result->messages)
+                std::cout << "    " << message << std::endl;
+        }
+    }
+
+    std::cout << (failures == 0 ? "All tests passed" : "Tests failed: " + juce::String (failures) + " check(s)") << std::endl;
+    juce::Logger::setCurrentLogger (nullptr);
     return failures == 0 ? 0 : 1;
 }

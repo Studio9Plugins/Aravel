@@ -252,7 +252,7 @@ LoadResult fromJsonString (const juce::String& text)
     if (parsed.failed())
         return fail (Problem::damaged, "The file is damaged: its text is not readable preset data (" + parsed.getErrorMessage() + ").");
 
-    if (! root.isObject())
+    if (root.getDynamicObject() == nullptr)
         return fail (Problem::damaged, "The file is damaged: its text is not readable preset data.");
 
     const auto format = root.getProperty ("format", juce::var());
@@ -271,7 +271,7 @@ LoadResult fromJsonString (const juce::String& text)
 
     const auto strip = root.getProperty ("strip", juce::var());
 
-    if (! strip.isObject())
+    if (strip.getDynamicObject() == nullptr)
         return fail (Problem::notAPreset, "The file contains no channel strip settings.");
 
     ChannelStripSettings s;

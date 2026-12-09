@@ -65,7 +65,7 @@ LoadResult fromJsonString (const juce::String& text)
     if (parsed.failed())
         return fail (Problem::damaged, "The file is damaged: its text is not readable template data (" + parsed.getErrorMessage() + ").");
 
-    if (! root.isObject())
+    if (root.getDynamicObject() == nullptr)
         return fail (Problem::damaged, "The file is damaged: its text is not readable template data.");
 
     const auto format = root.getProperty ("format", juce::var());
@@ -107,7 +107,7 @@ LoadResult fromJsonString (const juce::String& text)
         const auto& entry = tracks->getReference (i);
         const juce::String where = "track " + juce::String (i + 1);
 
-        if (! entry.isObject())
+        if (entry.getDynamicObject() == nullptr)
             return fail (Problem::damaged, "The file is damaged or was changed by hand: " + where + " is not an object.");
 
         const auto name = entry.getProperty ("name", juce::var());
