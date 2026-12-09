@@ -104,11 +104,10 @@ std::vector<DeviceCheck> checkDevice (const DeviceInfo& info, const DeviceProfil
     }
 
     const juce::String modelName (profile.name);                       // "Model 12"
-    const bool isModel = info.name.containsIgnoreCase (modelName) || info.name.containsIgnoreCase (modelName.removeCharacters (" "));
 
-    checks.push_back ({ isModel,
-                        isModel ? "Device found: " + info.name + " (" + info.typeName + ")"
-                                : "The audio device is \"" + info.name + "\", not the " + modelName + ". Choose it in Settings." });
+    // All TASCAM Model mixers share one Windows driver ("Model Mixer ASIO"), and any USB audio interface can be used,
+    // so the device name is not checked against the model: the device is listed and counts as found.
+    checks.push_back ({ true, "Device found: " + info.name + " (" + info.typeName + ")" });
 
     const bool channelsOk = info.activeInputs >= profile.usbInputs && info.activeOutputs >= profile.usbOutputs;
 

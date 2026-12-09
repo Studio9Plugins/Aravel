@@ -3,7 +3,8 @@ name: build
 # Builds and tests Aravel on Linux, Windows and macOS.
 #  - every push / pull request: build + unit tests, packages kept as workflow artifacts
 #  - push of a tag such as v0.1.0-beta: also creates a GitHub pre-release with the packages
-#  - macOS packages are signed and notarised when the Apple secrets exist, otherwise unsigned
+#  - packages: Linux = .zip, Windows = .zip, macOS = a .zip that contains the signed, notarised .dmg
+#    (without the Apple secrets: a .zip of the unsigned .app)
 on:
   push:
     branches: [main]
@@ -69,12 +70,15 @@ jobs:
         # Static MSVC runtime: users do not need the Visual C++ redistributable.
         run: cmake -B build -DTS9_BUILD_TESTS=ON -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
 
-      - name: Configure (macOS, universal arm64 + x86_64, runs on macOS 11 Big Sur and later)
+      - name: Configure (macOS, universal arm64 + x86_64, Intel slice runs on macOS 10.13 and later)
+        # 10.13 is the oldest macOS that JUCE 8 supports. Apple silicon Macs start at macOS 11, so the arm64
+        # slice is always 11.0. If this build or the app fails on an old macOS, set 11.0 here and in
+        # CMakeLists.txt (and in the check below) again.
         if: runner.os == 'macOS'
         run: |
           cmake -B build -DCMAKE_BUILD_TYPE=$BUILD_TYPE -DTS9_BUILD_TESTS=ON \
             -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" \
-            -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=10.13
 
       # ---------------------------------------------------------- Build + test
       - name: Build
@@ -90,12 +94,14 @@ jobs:
         run: |
           APP=$(find build/Aravel_artefacts -type d -name Aravel.app | head -n 1)
           BIN="$APP/Contents/MacOS/Aravel"
-          for ARCH in arm64 x86_64; do
+          # Intel: the deployment target (10.13). Apple silicon: macOS 11.0 is the first version for that chip.
+          for ARCH in x86_64 arm64; do
             MIN=$(otool -arch $ARCH -l "$BIN" | awk '/minos/ {print $2; exit}')
             echo "$ARCH: minimum macOS $MIN"
+            if [ "$ARCH" = "x86_64" ]; then WANT="10.13"; else WANT="11.0"; fi
             case "$MIN" in
-              11.0|11.0.0) ;;
-              *) echo "::error::$ARCH slice needs macOS $MIN, expected 11.0"; exit 1 ;;
+              "$WANT"|"$WANT.0") ;;
+              *) echo "::error::$ARCH slice needs macOS $MIN, expected $WANT"; exit 1 ;;
             esac
           done
 
@@ -113,8 +119,8 @@ jobs:
           mkdir -p "dist/$NAME"
           BIN=$(find build/Aravel_artefacts -type f -name Aravel -perm -u+x | head -n 1)
           cp "$BIN" README.md "dist/$NAME/"
-          tar -C dist -czf "dist/$NAME.tar.gz" "$NAME"
-          echo "PACKAGE=dist/$NAME.tar.gz" >> "$GITHUB_ENV"
+          (cd dist && zip -q -r "$NAME.zip" "$NAME")   # zip keeps the executable bit of the program
+          echo "PACKAGE=dist/$NAME.zip" >> "$GITHUB_ENV"
 
       - name: Package (Windows)
         if: runner.os == 'Windows'
@@ -216,7 +222,11 @@ jobs:
 
           # 4. Final Gatekeeper check
           spctl --assess --type execute --verbose "$APP"
-          echo "PACKAGE=dist/$NAME.dmg" >> "$GITHUB_ENV"
+
+          # 5. The signed, notarised, stapled .dmg goes into a zip file (the .dmg itself is not changed)
+          (cd dist && zip -q "$NAME.zip" "$NAME.dmg")
+          unzip -l "dist/$NAME.zip"
+          echo "PACKAGE=dist/$NAME.zip" >> "$GITHUB_ENV"
 
       - name: Package unsigned (macOS)
         if: runner.os == 'macOS' && steps.signing.outputs.enabled != 'true'

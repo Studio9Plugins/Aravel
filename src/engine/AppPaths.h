@@ -8,11 +8,17 @@ namespace ts9
 
     Documents/Aravel/
         Song/<Name>/<Name>.aravel    one folder per song (see projectfile)
-        Preset/<Name>.json          planned: presets
-        Template/<Name>.json        planned: templates                                                           */
+        Presets/<Name>.preset       channel strip presets (JSON text, see project/StripPreset.h)
+        Templates/<Name>.template   song templates: channel strip settings and names of all tracks (project/SongTemplate.h) */
 namespace apppaths
 {
 inline constexpr const char* productName = "Aravel";
+
+/** The extension of a channel strip preset file (the content is JSON). */
+inline constexpr const char* presetFileExtension = ".preset";
+
+/** The extension of a song template file (the content is JSON). */
+inline constexpr const char* templateFileExtension = ".template";
 
 /** Earlier names, newest first. Only their settings are carried over (see migrateLegacyData). */
 inline constexpr const char* legacyProductNames[] = { "Aravel-12", "TapeStudio9" };
@@ -26,10 +32,12 @@ juce::File getSettingsFile();
 /** <Documents>/Aravel/Song : one folder per song; where new songs are suggested. */
 juce::File getSongsFolder();
 
-/** <Documents>/Aravel/Preset : planned (nothing is stored there yet): <Name>.json files. */
+/** <Documents>/Aravel/Presets : the channel strip presets, one <Name>.preset file each (the folder is created when the
+    first preset is saved). */
 juce::File getPresetsFolder();
 
-/** <Documents>/Aravel/Template : planned (nothing is stored there yet): <Name>.json files. */
+/** <Documents>/Aravel/Templates : the song templates, one <Name>.template file each (the folder is created when the
+    first template is saved). */
 juce::File getTemplatesFolder();
 
 /** <Documents>/Aravel/Song/Untitled : the song the app starts with when there is no earlier one. Saving it under

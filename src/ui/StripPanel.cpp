@@ -1,5 +1,6 @@
 #include "ui/StripPanel.h"
 #include "ui/Colours.h"
+#include "engine/AppPaths.h"
 #include <cmath>
 #include <initializer_list>
 #include <utility>
@@ -64,6 +65,15 @@ StripPanel::StripPanel()
         settingsEdited();
     };
     addAndMakeVisible (channelStripButton);
+
+    presetLabel.setFont (juce::FontOptions (12.0f));
+    presetLabel.setColour (juce::Label::textColourId, colours::mutedText);
+    presetLabel.setMinimumHorizontalScale (1.0f);   // a long name is cut with "..." instead of squeezed
+    addAndMakeVisible (presetLabel);
+
+    presetsButton.setTooltip ("Save and load channel strip presets");
+    presetsButton.onClick = [this] { showPresetsMenu(); };
+    addAndMakeVisible (presetsButton);
 
     detectorHighPassButton.setTooltip ("Gate detector high-pass, 120 Hz");
     eqHighPassButton.setTooltip ("Low Cut, 80 Hz, 12 dB/oct");
@@ -298,7 +308,29 @@ void StripPanel::setTrack (const TrackInfo& track, const DeviceProfile& profile)
     heading.setText (track.numChannels == 2 ? "CHANNEL STRIP - STEREO" : "CHANNEL STRIP - MONO", juce::dontSendNotification);
 
     current = track.strip;
+    shownTrack = juce::jlimit (0, (int) presetNames.size() - 1, track.index);
+    updatePresetLabel();
     showSettings();
+}
+
+void StripPanel::clearPresetNames()
+{
+    for (auto& n : presetNames)
+        n = {};
+
+    updatePresetLabel();
+}
+
+void StripPanel::setPresetName (const juce::String& name)
+{
+    presetNames[(size_t) shownTrack] = name;
+    updatePresetLabel();
+}
+
+void StripPanel::updatePresetLabel()
+{
+    const auto& name = presetNames[(size_t) shownTrack];
+    presetLabel.setText ("Preset: " + (name.isEmpty() ? juce::String ("None") : name), juce::dontSendNotification);
 }
 
 void StripPanel::showSettings()
@@ -430,9 +462,12 @@ void StripPanel::paint (juce::Graphics& g)
 void StripPanel::resized()
 {
     auto b = getLocalBounds().reduced (10);
-    heading.setBounds (b.removeFromTop (20));
+    auto headingRow = b.removeFromTop (22);
+    presetsButton.setBounds (headingRow.removeFromRight (62));      // to the right of the CHANNEL STRIP text
+    heading.setBounds (headingRow);
     trackLabel.setBounds (b.removeFromTop (28));
     channelStripButton.setBounds (b.removeFromTop (30));
+    presetLabel.setBounds (b.removeFromTop (18));
     b.removeFromTop (6);
 
     viewport.setBounds (getLocalBounds().withTop (b.getY()));
@@ -538,5 +573,276 @@ int StripPanel::layoutContent (int width)
 
     content.repaint();
     return y;
+}
+// =========================================================================================================
+// User presets: Documents/Aravel/Presets/<Name>.preset (JSON). See project/StripPreset.h.
+// =========================================================================================================
+
+namespace
+{
+enum PresetMenuId { menuSave = 1, menuOpenFolder = 2, menuNothing = 3,
+                    menuLoadBase = 100,        // 100 ... 299: load preset i
+                    menuDeleteBase = 1000 };   // 1000 ... 1199: delete preset i
+
+constexpr int maxPresetsInMenu = 200;
+
+void showPresetWarning (const juce::String& title, const juce::String& message)
+{
+    juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, title, message);
+}
+
+juce::String loadProblemTitle (strippreset::Problem p)
+{
+    switch (p)
+    {
+        case strippreset::Problem::missing:      return "Preset not found";
+        case strippreset::Problem::damaged:      return "Preset file is damaged";
+        case strippreset::Problem::notAPreset:   return "Not a matching preset";
+        case strippreset::Problem::newerVersion: return "Preset is from a newer Aravel";
+        case strippreset::Problem::none:         break;
+    }
+
+    return "Preset cannot be loaded";
+}
+} // namespace
+
+void StripPanel::reportStatus (const juce::String& message)
+{
+    if (onStatusMessage)
+        onStatusMessage (message);
+}
+
+juce::PopupMenu StripPanel::createPresetMenu (int idBase)
+{
+    juce::PopupMenu menu;
+    menu.addItem (idBase + menuSave, "Save Preset As...");
+    menu.addSeparator();
+
+    menuPresets = strippreset::listPresets (apppaths::getPresetsFolder());
+
+    juce::PopupMenu deleteMenu;
+    const int shown = juce::jmin ((int) menuPresets.size(), maxPresetsInMenu);
+
+    if (shown == 0)
+    {
+        menu.addItem (idBase + menuNothing, "(no presets saved yet)", false, false);
+    }
+    else
+    {
+        for (int i = 0; i < shown; ++i)
+        {
+            const auto name = strippreset::getDisplayName (menuPresets[(size_t) i]);
+            menu.addItem (idBase + menuLoadBase + i, name);
+            deleteMenu.addItem (idBase + menuDeleteBase + i, name);
+        }
+
+        if ((int) menuPresets.size() > shown)
+            menu.addItem (idBase + menuNothing, "... " + juce::String ((int) menuPresets.size() - shown) + " more in the presets folder", false, false);
+    }
+
+    menu.addSeparator();
+    menu.addSubMenu ("Delete Preset", deleteMenu, shown > 0);
+    menu.addItem (idBase + menuOpenFolder, "Open Presets Folder");
+    return menu;
+}
+
+void StripPanel::showPresetsMenu()
+{
+    createPresetMenu (0).showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&presetsButton),
+                                        [safe = juce::Component::SafePointer<StripPanel> (this)] (int result)
+                                        {
+                                            if (safe != nullptr && result != 0)
+                                                safe->handlePresetMenuResult (result);
+                                        });
+}
+
+void StripPanel::handlePresetMenuResult (int id)
+{
+    if (id == menuSave)
+    {
+        askPresetName (current, lastPresetName, {});
+    }
+    else if (id == menuOpenFolder)
+    {
+        openPresetsFolder();
+    }
+    else if (id >= menuLoadBase && id < menuLoadBase + maxPresetsInMenu)
+    {
+        const auto index = (size_t) (id - menuLoadBase);
+
+        if (index < menuPresets.size())
+            loadPreset (menuPresets[index]);
+    }
+    else if (id >= menuDeleteBase && id < menuDeleteBase + maxPresetsInMenu)
+    {
+        const auto index = (size_t) (id - menuDeleteBase);
+
+        if (index < menuPresets.size())
+            askDeletePreset (menuPresets[index]);
+    }
+}
+
+/** Step 1 of Save As: the name. `problem` (when not empty) says why the last name could not be used. */
+void StripPanel::askPresetName (const ChannelStripSettings& snapshot, const juce::String& initialName, const juce::String& problem)
+{
+    juce::String message = "Save the channel strip settings of " + trackLabel.getText() + " as a preset in\n"
+                         + apppaths::getPresetsFolder().getFullPathName() + "\n\nThe Channel Strip on/off switch is not stored in a preset.";
+
+    if (problem.isNotEmpty())
+        message = problem + "\n\n" + message;
+
+    auto* window = new juce::AlertWindow ("Save Channel Strip Preset", message, problem.isNotEmpty() ? juce::MessageBoxIconType::WarningIcon
+                                                                                                     : juce::MessageBoxIconType::QuestionIcon);
+    window->addTextEditor ("name", initialName, "Preset name:");
+
+    if (auto* editor = window->getTextEditor ("name"))
+    {
+        editor->setInputRestrictions (strippreset::maxNameLength);
+        editor->selectAll();
+    }
+
+    window->addButton ("Save", 1, juce::KeyPress (juce::KeyPress::returnKey));
+    window->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+
+    juce::Component::SafePointer<juce::AlertWindow> safeWindow (window);
+
+    window->enterModalState (true,
+        juce::ModalCallbackFunction::create ([safe = juce::Component::SafePointer<StripPanel> (this), safeWindow, snapshot] (int result)
+        {
+            if (safe == nullptr || safeWindow == nullptr || result != 1)
+                return;
+
+            safe->savePresetNamed (snapshot, safeWindow->getTextEditorContents ("name"));
+        }),
+        true);
+}
+
+/** Step 2 of Save As: check the name, warn before an existing preset is replaced. */
+void StripPanel::savePresetNamed (const ChannelStripSettings& snapshot, const juce::String& typed)
+{
+    const auto name = strippreset::cleanName (typed);
+
+    if (name.isEmpty())
+    {
+        askPresetName (snapshot, typed, "\"" + typed.trim() + "\" cannot be used as a preset name. Please type a name made of letters, "
+                                        "digits or spaces (not only dots or characters that file names do not allow).");
+        return;
+    }
+
+    const auto file = strippreset::getPresetFile (apppaths::getPresetsFolder(), name);
+
+    if (! file.exists())
+    {
+        writePreset (snapshot, file);
+        return;
+    }
+
+    auto* window = new juce::AlertWindow ("Replace preset?",
+                                          "A preset named \"" + name + "\" already exists.\n\n"
+                                          "If you replace it, its saved settings are lost for good.",
+                                          juce::MessageBoxIconType::WarningIcon);
+    window->addButton ("Replace", 1);
+    window->addButton ("Choose another name", 2);
+    window->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+
+    window->enterModalState (true,
+        juce::ModalCallbackFunction::create ([safe = juce::Component::SafePointer<StripPanel> (this), snapshot, file, name] (int result)
+        {
+            if (safe == nullptr)
+                return;
+
+            if (result == 1)
+                safe->writePreset (snapshot, file);
+            else if (result == 2)
+                safe->askPresetName (snapshot, name, {});
+        }),
+        true);
+}
+
+void StripPanel::writePreset (const ChannelStripSettings& snapshot, const juce::File& file)
+{
+    juce::String error;
+
+    if (! strippreset::save (snapshot, file, error))
+    {
+        showPresetWarning ("Preset not saved", error);
+        return;
+    }
+
+    lastPresetName = strippreset::getDisplayName (file);
+    setPresetName (lastPresetName);   // the shown strip now matches this preset
+    reportStatus ("Preset \"" + lastPresetName + "\" saved");
+}
+
+void StripPanel::loadPreset (const juce::File& file)
+{
+    const auto name = strippreset::getDisplayName (file);
+    const auto result = strippreset::load (file);
+
+    if (! result.ok)
+    {
+        showPresetWarning (loadProblemTitle (result.problem),
+                           "The preset \"" + name + "\" was not loaded.\n\n" + result.error
+                           + "\n\nThe settings of " + trackLabel.getText() + " were not changed.");
+        return;
+    }
+
+    // The Channel Strip switch is not part of a preset: it stays as it is.
+    auto loaded = result.strip;
+    loaded.bypassAll = current.bypassAll;
+
+    current = loaded;
+    showSettings();
+    settingsEdited();
+
+    lastPresetName = name;
+    setPresetName (name);
+    reportStatus ("Preset \"" + name + "\" loaded into " + trackLabel.getText());
+}
+
+void StripPanel::askDeletePreset (const juce::File& file)
+{
+    const auto name = strippreset::getDisplayName (file);
+
+    auto* window = new juce::AlertWindow ("Delete preset?",
+                                          "Delete the preset \"" + name + "\"?\n\nThe file is deleted for good. Tracks that already use its settings keep them.",
+                                          juce::MessageBoxIconType::WarningIcon);
+    window->addButton ("Delete", 1);
+    window->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+
+    window->enterModalState (true,
+        juce::ModalCallbackFunction::create ([safe = juce::Component::SafePointer<StripPanel> (this), file, name] (int result)
+        {
+            if (safe == nullptr || result != 1)
+                return;
+
+            if (! file.existsAsFile())
+            {
+                showPresetWarning ("Preset not found", "The preset \"" + name + "\" does not exist any more.");
+                return;
+            }
+
+            if (! file.deleteFile())
+            {
+                showPresetWarning ("Preset not deleted", "The preset file \"" + file.getFileName() + "\" cannot be deleted (is it write-protected?).");
+                return;
+            }
+
+            safe->reportStatus ("Preset \"" + name + "\" deleted");
+        }),
+        true);
+}
+
+void StripPanel::openPresetsFolder()
+{
+    const auto folder = apppaths::getPresetsFolder();
+
+    if (! folder.createDirectory().wasOk())
+    {
+        showPresetWarning ("Presets folder", "The folder \"" + folder.getFullPathName() + "\" cannot be created.");
+        return;
+    }
+
+    folder.revealToUser();
 }
 } // namespace ts9

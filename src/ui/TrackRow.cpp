@@ -238,24 +238,36 @@ void TrackRow::paint (juce::Graphics& g)
     g.setColour (colours::border);
     g.drawVerticalLine (header.getRight() - 1, 0.0f, (float) getHeight());
 
-    g.setColour (selected ? colours::laneSelected : colours::lane);
+    const bool alternate = (index % 2) == 1;   // every second track: a hint of yellow
+    g.setColour (selected ? (alternate ? colours::laneAltSelected : colours::laneSelected)
+                          : (alternate ? colours::laneAlt : colours::lane));
     g.fillRect (b);
 
     // Beat lines (only when zoomed in far enough to be useful), then bar lines. Zoomed out, only every 2nd, 4th ... bar.
+    // Zoomed in further, 1/2 beat and then 1/4 beat lines are added (fainter than the beat lines).
     const double secondsPerBar = project.tempo.secondsPerBar();
     const double secondsPerBeat = project.tempo.secondsPerBeat();
 
     if (secondsPerBeat * view.pixelsPerSecond >= 28.0)
     {
-        g.setColour (colours::grid.withAlpha (0.4f));
+        const int divisions = viewmath::beatDivisions (secondsPerBeat, view.pixelsPerSecond);
+        const double secondsPerLine = secondsPerBeat / divisions;
         const int firstBeat = juce::jmax (0, (int) std::floor ((view.scrollPixels / view.pixelsPerSecond) / secondsPerBeat));
-        for (double s = firstBeat * secondsPerBeat;; s += secondsPerBeat)
+
+        for (int line = firstBeat * divisions;; ++line)
         {
-            const int x = b.getX() + view.xForSeconds (s);
+            const int x = b.getX() + view.xForSeconds (line * secondsPerLine);
             if (x >= b.getRight())
                 break;
-            if (x >= b.getX())
-                g.drawVerticalLine (x, (float) b.getY(), (float) b.getBottom());
+
+            if (x < b.getX())
+                continue;
+
+            const bool onBeat = (line % divisions) == 0;
+            const bool onHalfBeat = (line % (divisions / 2 > 0 ? divisions / 2 : 1)) == 0;   // 1/2 beat lines when divisions is 4
+
+            g.setColour (colours::grid.withAlpha (onBeat ? 0.4f : (onHalfBeat ? 0.26f : 0.16f)));
+            g.drawVerticalLine (x, (float) b.getY(), (float) b.getBottom());
         }
     }
 

@@ -1,10 +1,11 @@
 cmake_minimum_required(VERSION 3.22)
 
-# Minimum macOS version (11 = Big Sur). This must be set BEFORE project(), otherwise CMake
-# ignores it and builds for the version of the SDK that is installed.
-set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "Minimum macOS version")
+# Minimum macOS version (10.13 = High Sierra, the oldest that JUCE 8 supports; the arm64 slice of the universal
+# build is always 11.0, the first macOS for Apple silicon). This must be set BEFORE project(), otherwise CMake
+# ignores it and builds for the version of the SDK that is installed. Set it back to 11.0 if 10.13 does not work.
+set(CMAKE_OSX_DEPLOYMENT_TARGET "10.13" CACHE STRING "Minimum macOS version")
 
-project(Aravel VERSION 0.1.8 LANGUAGES C CXX)
+project(Aravel VERSION 0.1.12 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -63,6 +64,9 @@ set(TS9_LOGIC_SOURCES
     src/project/ViewMath.cpp
     src/project/Project.cpp
     src/project/ProjectFile.cpp
+    src/project/NamedFiles.cpp
+    src/project/StripPreset.cpp
+    src/project/SongTemplate.cpp
     src/project/WaveformPeaks.cpp
     src/project/ClipEdit.cpp
     src/project/ClipFade.cpp
@@ -108,7 +112,7 @@ if(TS9_BUILD_APP)
     endforeach()
     # Header toolbar images (Resources/assets/): one picture each, Snap has an On and an Off picture.
     set(TS9_TOOLBAR_IMAGES
-        SnapOn SnapOff Split Merge Delete Undo Redo Copy Paste ZoomIn ZoomOut ZoomFit Duplicate ToggleOn ToggleOff)
+        SnapOn SnapOff PunchOn PunchOff LoopOn LoopOff Split Merge Delete Undo Redo Copy Paste ZoomIn ZoomOut ZoomFit Duplicate ToggleOn ToggleOff)
     # Track header images: height button (TrackExpand = normal, TrackNormal = expanded), Takes, Use / Delete Take.
     set(TS9_TRACK_IMAGES
         TrackExpand TrackNormal Takes TakeUse TakeDelete)
@@ -137,6 +141,7 @@ if(TS9_BUILD_APP)
         src/ui/MainWindow.cpp
         src/ui/MainComponent.cpp
         src/ui/StripPanel.cpp
+        src/ui/SongTemplateMenu.cpp
         src/ui/SettingsComponent.cpp
         src/ui/SetupCheckComponent.cpp
         src/ui/TrackRow.cpp

@@ -10,6 +10,7 @@
 #include "project/ProjectFile.h"
 #include "transport/InternalTransport.h"
 #include "ui/PanelSplitter.h"
+#include "ui/SongTemplateMenu.h"
 #include "ui/StripPanel.h"
 #include "ui/TrackArea.h"
 #include "ui/ToolWindow.h"
@@ -92,6 +93,8 @@ private:
     void setPunchMarker (bool isIn, juce::int64 samples);
     void clearPunchMarkers();
     void setPunchEnabled (bool shouldBeOn);
+    void setLoopEnabled (bool shouldBeOn);
+    void refreshPunchView();   // the ruler, the Punch and Loop buttons: after any change of the marks or of Punch / Loop
     void finishPunch();
     juce::int64 getPreRollSamples() const;
     void setSongMarker (bool isStart, juce::int64 samples);
@@ -125,6 +128,7 @@ private:
 
     AppSettings settings { AppSettings::getDefaultFile() };   // kept between runs
     Project project;
+    SongTemplateMenu songTemplateMenu { project };   // File > Song Templates
     juce::File projectFolder { apppaths::getScratchProjectFolder() };   // the open song: <Name>.aravel + audio/
     juce::int64 savedFingerprint = 0;      // projectfile::fingerprint at the last save or load
     bool projectDirty = false;             // changes since then
@@ -147,7 +151,13 @@ private:
     // button's state picks its picture.
     ToolbarButton undoButton { "Undo (Ctrl+Z)", BinaryData::Undo_png, BinaryData::Undo_pngSize },
                   redoButton { "Redo (Ctrl+Shift+Z)", BinaryData::Redo_png, BinaryData::Redo_pngSize };
-    ToolbarSeparator separatorHistory, separatorSnap, separatorClips;
+    ToolbarSeparator separatorHistory, separatorPunch, separatorSnap, separatorClips;
+    // Punch recording on/off, and Loop (the punch region is recorded again and again; needs Punch).
+    ToolbarButton punchToggle { "Punch in/out recording on/off (Options > Punch)", BinaryData::PunchOn_png, BinaryData::PunchOn_pngSize,
+                                BinaryData::PunchOff_png, BinaryData::PunchOff_pngSize };
+    ToolbarButton loopToggle  { "Loop the punch region on/off: records one take after the other (Options > Loop)",
+                                BinaryData::LoopOn_png, BinaryData::LoopOn_pngSize,
+                                BinaryData::LoopOff_png, BinaryData::LoopOff_pngSize };
     ToolbarButton snapToggle { "Snap on/off (N)", BinaryData::SnapOn_png, BinaryData::SnapOn_pngSize,
                                BinaryData::SnapOff_png, BinaryData::SnapOff_pngSize };
     juce::ComboBox snapBox;   // the grid size: no tooltip
@@ -197,6 +207,7 @@ private:
     // A punch in/out recording in progress: the marks, and where the playhead returns to afterwards (the pre-roll position).
     struct PunchSession { bool active = false; juce::int64 in = 0, out = 0, returnPosition = 0; };
     PunchSession punchSession;
+    bool loopEnabled = false;   // loop recording of the punch region (only while Punch is on; not saved in the song)
 
     // What the transport labels show now: the strings are only rebuilt when the position or the tempo changed.
     int shownMs = -1, shownNumerator = 0, shownDenominator = 0;

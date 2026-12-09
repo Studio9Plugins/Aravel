@@ -16,7 +16,8 @@ void TrackArea::Ruler::paint (juce::Graphics& g)
 
     g.setColour (colours::mutedText);
     g.setFont (juce::FontOptions (11.0f));
-    g.drawText ("TRACKS", 12, 0, TrackRow::headerWidth - 12, 28, juce::Justification::centredLeft);
+    g.drawText ("SONG", 12, 0, TrackRow::headerWidth - 12, 28, juce::Justification::centredLeft);
+    g.drawText ("PUNCH", 12, 28, TrackRow::headerWidth - 12, 28, juce::Justification::centredLeft);
 
     // The bars scroll; keep them out of the (fixed) header corner.
     g.reduceClipRegion (TrackRow::headerWidth, 0, getWidth() - TrackRow::headerWidth, getHeight());
@@ -240,9 +241,6 @@ TrackArea::TrackArea (Project& p)
     setPunchInButton.onClick = [this] { if (onSetPunchIn != nullptr) onSetPunchIn(); };
     setPunchOutButton.onClick = [this] { if (onSetPunchOut != nullptr) onSetPunchOut(); };
     clearPunchButton.onClick = [this] { if (onClearPunch != nullptr) onClearPunch(); };
-    punchToggle.setClickingTogglesState (true);
-    punchToggle.setColour (juce::TextButton::buttonOnColourId, colours::record);
-    punchToggle.onClick = [this] { if (onPunchToggled != nullptr) onPunchToggled (punchToggle.getToggleState()); };
 
     ruler.onPunchMarkerMoved = [this] (bool isIn, juce::int64 samples)
     {
@@ -250,7 +248,7 @@ TrackArea::TrackArea (Project& p)
             onPunchMarkerMoved (isIn, samples);
     };
 
-    for (auto* button : { &setStartButton, &setEndButton, &punchToggle, &setPunchInButton, &setPunchOutButton, &clearPunchButton })
+    for (auto* button : { &setStartButton, &setEndButton, &setPunchInButton, &setPunchOutButton, &clearPunchButton })
     {
         button->setWantsKeyboardFocus (false);
         addAndMakeVisible (*button);   // on top of the ruler's header corner
@@ -433,7 +431,6 @@ void TrackArea::setPunchMarkers (juce::int64 punchIn, juce::int64 punchOut, bool
     view.punchIn = punchIn;
     view.punchOut = punchOut;
     view.punchEnabled = enabled;
-    punchToggle.setToggleState (enabled, juce::dontSendNotification);
     repaint();
 }
 
@@ -614,14 +611,13 @@ void TrackArea::resized()
 
     auto corner = ruler.getBounds().withWidth (TrackRow::headerWidth);
     auto songRow = corner.removeFromTop (28).reduced (0, 4);
-    songRow.removeFromLeft (56);   // the word TRACKS
+    songRow.removeFromLeft (56);   // the word SONG
     setStartButton.setBounds (songRow.removeFromLeft (70));
     songRow.removeFromLeft (4);
     setEndButton.setBounds (songRow.removeFromLeft (62));
 
     auto punchRow = corner.reduced (0, 4);
-    punchRow.removeFromLeft (10);
-    punchToggle.setBounds (punchRow.removeFromLeft (58));
+    punchRow.removeFromLeft (10 + 58);   // the word PUNCH
     punchRow.removeFromLeft (4);
     setPunchInButton.setBounds (punchRow.removeFromLeft (38));
     punchRow.removeFromLeft (4);

@@ -94,9 +94,9 @@ public:
     /** A punch mark was dragged on the ruler (or right-clicked to be cleared: -1). */
     std::function<void (bool isIn, juce::int64 samples)> onPunchMarkerMoved;
 
-    /** The "IN" / "OUT" buttons put the mark at the playhead, "CLR" clears both marks; the "Punch" button switches punch recording. */
+    /** The "IN" / "OUT" buttons put the mark at the playhead, "CLR" clears both marks. (Punch recording is switched
+        on and off by the Punch button of the header toolbar and by Options > Punch.) */
     std::function<void()> onSetPunchIn, onSetPunchOut, onClearPunch;
-    std::function<void (bool on)> onPunchToggled;
 
     /** The engine whose output meters the track headers show. */
     void setPlayback (const PlaybackEngine*);
@@ -212,7 +212,7 @@ private:
     juce::ScrollBar hScroll { false };
     juce::Label zoomLabel;
     juce::TextButton setStartButton { "Set Start" }, setEndButton { "Set End" };
-    juce::TextButton punchToggle { "Punch" }, setPunchInButton { "IN" }, setPunchOutButton { "OUT" },
+    juce::TextButton setPunchInButton { "IN" }, setPunchOutButton { "OUT" },
                       clearPunchButton { "CLR" };
 
     double playheadSeconds = 0.0;

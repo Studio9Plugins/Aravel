@@ -20,6 +20,9 @@ inline const juce::Colour accent         { 0xffe8a23a };
 inline const juce::Colour record         { 0xffc93a3f };
 inline const juce::Colour mute           { 0xff2f6bc4 };
 inline const juce::Colour solo           { 0xffe8c13a };
+// Every second track lane gets a hint of yellow (the Solo yellow) so the tracks are easy to tell apart.
+inline const juce::Colour laneAlt         = lane.interpolatedWith (solo, 0.05f);
+inline const juce::Colour laneAltSelected = laneSelected.interpolatedWith (solo, 0.05f);
 inline const juce::Colour playhead       { 0xfff2f4f7 };
 inline const juce::Colour clip           { 0xff2b4a5f };
 inline const juce::Colour clipBorder     { 0xff4f86a8 };

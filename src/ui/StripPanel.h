@@ -9,6 +9,7 @@
 #include "ui/ToggleSwitch.h"
 #include "BinaryData.h"
 #include "project/Project.h"
+#include "project/StripPreset.h"
 
 namespace ts9
 {
@@ -16,7 +17,12 @@ namespace ts9
     the Channel Strip switch (off = bypass all). Below, in a vertically scrolling area: the enable switch of each module with its controls (standard
     JUCE controls for now): Tape Saturation, Gain with Phase invert, Gate/Expander and Compressor (each with a gain
     reduction meter above its Threshold slider) the 5 Band EQ (high-pass box, four bands with Freq and Gain) and the Limiter (gain reduction meter above its Ceiling). Changes are reported through onSettingsChanged; the owner stores them in
-    the selected track. */
+    the selected track.
+
+    User presets (see project/StripPreset.h): the Presets button to the right of the CHANNEL STRIP heading opens a menu with
+    Save Preset As..., the saved presets (click = load into the shown track), Delete Preset and Open Presets Folder.
+    The same menu is offered in the File menu through createPresetMenu / handlePresetMenuResult. A preset does not
+    store or change the Channel Strip (bypass all) switch. */
 class StripPanel : public juce::Component
 {
 public:
@@ -30,6 +36,20 @@ public:
     /** The gain reduction of the shown track's Gate/Expander, Compressor and Limiter in dB (0 or negative); call it from a timer. */
     void setReductionMeters (float gateReductionDb, float compressorReductionDb, float limiterReductionDb);
 
+    /** Forgets which preset each track uses ("Preset: None" for every track). Called when another song is opened and
+        when a song template replaced the strips. The preset names are only kept while the song is open (not saved). */
+    void clearPresetNames();
+
+    /** A short message for the status line ("Preset ... saved"). */
+    std::function<void (const juce::String&)> onStatusMessage;
+
+    /** The preset menu, built from the files in the presets folder right now. Its item IDs are idBase + 1 ... idBase + 1999
+        (so idBase must leave that range free). Pass the chosen ID minus idBase to handlePresetMenuResult. */
+    juce::PopupMenu createPresetMenu (int idBase);
+
+    /** Does what the chosen preset menu item says (ID relative to the idBase of createPresetMenu; 0 does nothing). */
+    void handlePresetMenuResult (int relativeId);
+
     void paint (juce::Graphics&) override;
     void resized() override;
 
@@ -39,7 +59,23 @@ private:
     void settingsEdited();
     int layoutContent (int width);
 
+    // Presets: one function per menu action; each one that can fail tells the user why.
+    void showPresetsMenu();
+    void askPresetName (const ChannelStripSettings& snapshot, const juce::String& initialName, const juce::String& problem);
+    void savePresetNamed (const ChannelStripSettings& snapshot, const juce::String& name);
+    void writePreset (const ChannelStripSettings& snapshot, const juce::File& file);
+    void loadPreset (const juce::File& file);
+    void askDeletePreset (const juce::File& file);
+    void openPresetsFolder();
+    void reportStatus (const juce::String& message);
+    void setPresetName (const juce::String& name);   // the preset of the shown track ("" = none)
+    void updatePresetLabel();
+
     ChannelStripSettings current;
+    std::vector<juce::File> menuPresets;       // the presets of the menu that was built last (menu IDs index it)
+    juce::String lastPresetName;               // suggested as the name of the next Save As
+    std::array<juce::String, DeviceProfile::maxTracks> presetNames;   // per track: the preset it was loaded from or saved as
+    int shownTrack = 0;                        // the track whose strip is shown
 
     /** The scrolling area. It outlines every module in a rounded rectangle (orange, 3 px). */
     struct Content : public juce::Component
@@ -56,6 +92,8 @@ private:
     // One switch per module, in the order of StripModule: Tape Saturation, Track Gain, Gate / Expander, Compressor, EQ, Limiter.
     std::array<std::unique_ptr<ToggleSwitch>, numStripModules> moduleButtons;
     ToggleSwitch channelStripButton { "Channel Strip", true };   // on = the strip is active (off = bypass all)
+    juce::TextButton presetsButton { "Presets" };
+    juce::Label presetLabel;                   // "Preset: Vocals" / "Preset: None"
 
     juce::Label driveLabel, toneLabel;
     juce::Slider driveSlider, toneSlider;

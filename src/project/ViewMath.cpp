@@ -32,6 +32,19 @@ int barStep (double secondsPerBar, double pixelsPerSecond, double minSpacingPixe
     return step;
 }
 
+int beatDivisions (double secondsPerBeat, double pixelsPerSecond, double minSpacingPixels) noexcept
+{
+    const double beatPixels = secondsPerBeat * pixelsPerSecond;
+
+    if (beatPixels >= 4.0 * minSpacingPixels)
+        return 4;
+
+    if (beatPixels >= 2.0 * minSpacingPixels)
+        return 2;
+
+    return 1;
+}
+
 double fitZoom (double startSeconds, double endSeconds, double laneWidthPixels) noexcept
 {
     const double span = juce::jmax (1.0, endSeconds - startSeconds);

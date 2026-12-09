@@ -38,6 +38,15 @@ MainComponent::MainComponent()
     styleLabel (deviceLabel, 12.0f, colours::mutedText, juce::Justification::centredRight);
     addAndMakeVisible (deviceLabel);
 
+    punchToggle.setWantsKeyboardFocus (false);
+    punchToggle.onClick = [this] { setPunchEnabled (punchToggle.getToggleState()); };
+    addAndMakeVisible (punchToggle);
+
+    loopToggle.setWantsKeyboardFocus (false);
+    loopToggle.setEnabled (false);              // needs Punch
+    loopToggle.onClick = [this] { setLoopEnabled (loopToggle.getToggleState()); };
+    addAndMakeVisible (loopToggle);
+
     snapToggle.setToggleState (true, juce::dontSendNotification);
     snapToggle.setWantsKeyboardFocus (false);   // keys go to the main component
     snapToggle.onClick = [this] { applySnap(); };
@@ -86,7 +95,7 @@ MainComponent::MainComponent()
     addAndMakeVisible (zoomOutButton);
     addAndMakeVisible (zoomFitButton);
 
-    for (auto* separator : { &separatorHistory, &separatorSnap, &separatorClips, &separatorZoom })
+    for (auto* separator : { &separatorHistory, &separatorPunch, &separatorSnap, &separatorClips, &separatorZoom })
         addAndMakeVisible (*separator);
 
     for (auto* button : { &copyButton, &pasteButton, &duplicateButton, &zoomInButton, &zoomOutButton, &zoomFitButton })
@@ -110,6 +119,30 @@ MainComponent::MainComponent()
     stripPanel.onSettingsChanged = [this] (const ChannelStripSettings& s)
     {
         project.getTrack (juce::jlimit (0, project.getNumTracks() - 1, selectedTrackIndex)).strip = s;
+    };
+
+    stripPanel.onStatusMessage = [this] (const juce::String& message)
+    {
+        infoLabel.setText (message, juce::dontSendNotification);
+    };
+
+    // Song templates: the names and strips of all tracks were replaced. The rows are made again (their names), the
+    // strip panel shows the selected track again, and syncPlaybackState hands the strips to the audio thread.
+    songTemplateMenu.onStatusMessage = [this] (const juce::String& message)
+    {
+        infoLabel.setText (message, juce::dontSendNotification);
+    };
+
+    songTemplateMenu.isRecording = [this] { return isRecordingNow(); };
+
+    songTemplateMenu.onApplied = [this]
+    {
+        selectedTrackIndex = juce::jlimit (0, project.activeTrackCount() - 1, selectedTrackIndex);
+        trackArea.rebuild();             // the rows are made again, so their buttons need the focus rule again
+        disableButtonFocus (trackArea);
+        stripPanel.clearPresetNames();   // the strips are the template's now, not those of a preset
+        stripPanel.setTrack (project.getTrack (selectedTrackIndex), project.profile());
+        syncPlaybackState();
     };
 
     // Click or drag on the ruler: move the playhead (not while recording, not while the unit owns it).
@@ -152,7 +185,6 @@ MainComponent::MainComponent()
     trackArea.onSetPunchIn = [this] { setPunchMarker (true, transport.getPositionSamples()); };
     trackArea.onSetPunchOut = [this] { setPunchMarker (false, transport.getPositionSamples()); };
     trackArea.onClearPunch = [this] { clearPunchMarkers(); };
-    trackArea.onPunchToggled = [this] (bool on) { setPunchEnabled (on); };
 
     trackArea.setCapture (&engine.getCapture());
     trackArea.setPlayback (&engine.getPlayback());
@@ -186,7 +218,7 @@ MainComponent::MainComponent()
     engine.setInputMonitoring (settings.getInputMonitoring());
     trackArea.setMeterOptions (settings.getShowMeters(), settings.getShowClipIndicators());
     trackArea.setSongMarkers (project.songStart, project.songEnd);
-    trackArea.setPunchMarkers (project.punchIn, project.punchOut, project.punchEnabled);
+    refreshPunchView();
     trackArea.rebuild();
 
     const auto savedDevice = settings.getAudioDeviceState();
@@ -557,8 +589,13 @@ void MainComponent::startRecording()
         return;
 
     // One folder per take, inside the project's audio folder.
-    const auto folder = projectfile::getAudioFolder (projectFolder)
-                            .getChildFile ("take-" + juce::Time::getCurrentTime().formatted ("%Y%m%d-%H%M%S"));
+    // (Loop recording starts takes quickly one after the other: a folder that already exists gets a number.)
+    const auto takeFolderBase = projectfile::getAudioFolder (projectFolder);
+    const auto takeFolderName = "take-" + juce::Time::getCurrentTime().formatted ("%Y%m%d-%H%M%S");
+    auto folder = takeFolderBase.getChildFile (takeFolderName);
+
+    for (int n = 2; folder.exists() && n < 1000; ++n)
+        folder = takeFolderBase.getChildFile (takeFolderName + "-" + juce::String (n));
 
     std::vector<CaptureEngine::Request> requests;
     std::vector<int> requestTracks;
@@ -841,6 +878,9 @@ void MainComponent::resized()
     placeIcon (undoButton, 6);
     placeIcon (redoButton, 0);
     placeSeparator (separatorHistory);
+    placeIcon (punchToggle, 6);
+    placeIcon (loopToggle, 6);
+    placeSeparator (separatorPunch);
     placeIcon (snapToggle, 6);
     snapBox.setBounds (header.removeFromLeft (110).withSizeKeepingCentre (110, 26));
     placeSeparator (separatorSnap);
@@ -1070,7 +1110,7 @@ void MainComponent::setPunchMarker (bool isIn, juce::int64 samples)
     else if (! wasComplete)
         project.punchEnabled = true;   // both marks are set now: punch recording is on
 
-    trackArea.setPunchMarkers (project.punchIn, project.punchOut, project.punchEnabled);
+    refreshPunchView();
     infoLabel.setText (complete ? "Punch recording is on: Record plays in from the pre-roll and records between the marks"
                                 : (isIn ? "Punch-in set (now set the punch-out)" : "Punch-out set (now set the punch-in)"),
                        juce::dontSendNotification);
@@ -1090,7 +1130,7 @@ void MainComponent::clearPunchMarkers()
     project.punchIn = -1;
     project.punchOut = -1;
     project.punchEnabled = false;
-    trackArea.setPunchMarkers (project.punchIn, project.punchOut, project.punchEnabled);
+    refreshPunchView();
     infoLabel.setText ("Punch markers cleared", juce::dontSendNotification);
 }
 
@@ -1104,16 +1144,65 @@ void MainComponent::setPunchEnabled (bool shouldBeOn)
         infoLabel.setText ("Set the punch-in and the punch-out first", juce::dontSendNotification);
 
     project.punchEnabled = shouldBeOn && complete;
-    trackArea.setPunchMarkers (project.punchIn, project.punchOut, project.punchEnabled);
+    refreshPunchView();   // (also switches Loop off when Punch is off)
 }
 
-/** The punch-out was reached: close the take, and put the playhead back at the pre-roll position, ready for another go. */
+/** Loop: the punch region, with its pre-roll, is recorded again and again; every pass is a new take. It stops
+    when a track has the maximum number of takes, or when the user presses Stop. It needs Punch. */
+void MainComponent::setLoopEnabled (bool shouldBeOn)
+{
+    if (shouldBeOn && ! project.punchEnabled)
+    {
+        shouldBeOn = false;
+        infoLabel.setText ("Turn Punch on first (set the punch-in and the punch-out)", juce::dontSendNotification);
+    }
+    else
+    {
+        infoLabel.setText (shouldBeOn ? "Loop is on: the punch region is recorded again and again, one take each time, until a track has "
+                                          + juce::String (maxTakesPerTrack) + " takes or you press Stop"
+                                      : juce::String ("Loop is off"),
+                           juce::dontSendNotification);
+    }
+
+    loopEnabled = shouldBeOn;
+    refreshPunchView();
+}
+
+void MainComponent::refreshPunchView()
+{
+    if (! project.punchEnabled)
+        loopEnabled = false;   // Loop needs Punch
+
+    trackArea.setPunchMarkers (project.punchIn, project.punchOut, project.punchEnabled);
+    punchToggle.setToggleState (project.punchEnabled, juce::dontSendNotification);
+    loopToggle.setToggleState (loopEnabled, juce::dontSendNotification);
+    loopToggle.setEnabled (project.punchEnabled);
+    menuItemsChanged();
+}
+
+/** The punch-out was reached: close the take, and put the playhead back at the pre-roll position, ready for another go.
+    With Loop on, the next take starts at once (from the pre-roll position) until a track is full of takes. */
 void MainComponent::finishPunch()
 {
     const auto returnPosition = punchSession.returnPosition;
 
     stopRecording();
     transport.locate (returnPosition);
+
+    if (loopEnabled && project.punchEnabled)
+    {
+        startRecording();   // refuses (with the reason in the info line) when a track has the maximum number of takes
+
+        if (engine.getCapture().isRecording())
+        {
+            infoLabel.setText ("Loop: take recorded, recording the next take (Stop ends the loop)", juce::dontSendNotification);
+            return;
+        }
+
+        infoLabel.setText ("Loop stopped. " + infoLabel.getText(), juce::dontSendNotification);
+        return;
+    }
+
     infoLabel.setText ("Punch recorded. The playhead is back at the pre-roll position", juce::dontSendNotification);
 }
 
@@ -1531,8 +1620,10 @@ namespace
 {
 enum MenuId { idNew = 1, idOpen, idSave, idSaveAs, idShowFolder, idCleanUnused, idQuit,
               idUndo, idRedo, idSplit, idCopy, idPaste, idDuplicate, idDelete, idMerge,
-              idSettings,
-              idAutosaveBase = 20 };   // 20 ... 24: the five autosave choices
+              idSettings, idOptionsPunch, idOptionsLoop,
+              idAutosaveBase = 20,     // 20 ... 24: the five autosave choices
+              idPresetBase = 5000,     // 5001 ...: the Channel Strip Presets submenu (items of StripPanel::createPresetMenu)
+              idTemplateBase = 7000 }; // 7001 ...: the Song Templates submenu (items of SongTemplateMenu::createMenu)
 
 constexpr int autosaveChoices[] = { 0, 1, 2, 5, 10 };   // minutes, 0 = off
 
@@ -1544,7 +1635,7 @@ void showWarning (const juce::String& title, const juce::String& message)
 
 juce::StringArray MainComponent::getMenuBarNames()
 {
-    return { "File", "Edit", "Settings" };
+    return { "File", "Edit", "Options", "Settings" };
 }
 
 juce::PopupMenu MainComponent::getMenuForIndex (int topLevelMenuIndex, const juce::String&)
@@ -1558,10 +1649,10 @@ juce::PopupMenu MainComponent::getMenuForIndex (int topLevelMenuIndex, const juc
     const juce::String mod = "Ctrl+";
    #endif
 
-    auto add = [&menu] (int id, const juce::String& text, const juce::String& shortcut, bool enabled)
+    auto add = [&menu] (int id, const juce::String& text, const juce::String& shortcut, bool enabled, bool ticked = false)
     {
         juce::PopupMenu::Item item (text);
-        item.setID (id).setEnabled (enabled);
+        item.setID (id).setEnabled (enabled).setTicked (ticked);
 
         if (shortcut.isNotEmpty())
             item.shortcutKeyDescription = shortcut;
@@ -1596,6 +1687,8 @@ juce::PopupMenu MainComponent::getMenuForIndex (int topLevelMenuIndex, const juc
             autosaveMenu.addItem (item);
         }
 
+        menu.addSubMenu ("Song Templates", songTemplateMenu.createMenu (idTemplateBase));
+        menu.addSubMenu ("Channel Strip Presets", stripPanel.createPresetMenu (idPresetBase));
         menu.addSubMenu ("Autosave", autosaveMenu);
        #if ! JUCE_MAC
         menu.addSeparator();
@@ -1614,6 +1707,12 @@ juce::PopupMenu MainComponent::getMenuForIndex (int topLevelMenuIndex, const juc
         add (idDelete,    "Delete Clip",       "Del",        ! recording);
         menu.addSeparator();
         add (idMerge, "Merge Clips", {}, ! recording);
+    }
+    else if (topLevelMenuIndex == 2)
+    {
+        // The same functions as the Punch and Loop buttons of the toolbar (ticked = on).
+        add (idOptionsPunch, "Punch", {}, ! recording, project.punchEnabled);
+        add (idOptionsLoop,  "Loop",  {}, project.punchEnabled, loopEnabled);
     }
     else
     {
@@ -1642,10 +1741,20 @@ void MainComponent::menuItemSelected (int menuItemID, int)
         case idDuplicate:  duplicateSelectedClip(); break;
         case idDelete:     deleteSelectedClip(); break;
         case idMerge:      mergeClips(); break;
+        case idOptionsPunch: setPunchEnabled (! project.punchEnabled); break;
+        case idOptionsLoop:  setLoopEnabled (! loopEnabled); break;
         case idSettings:   openSettings(); break;
 
         default:
-            if (menuItemID >= idAutosaveBase && menuItemID < idAutosaveBase + (int) std::size (autosaveChoices))
+            if (menuItemID > idTemplateBase)
+            {
+                songTemplateMenu.handleMenuResult (menuItemID - idTemplateBase);
+            }
+            else if (menuItemID > idPresetBase)
+            {
+                stripPanel.handlePresetMenuResult (menuItemID - idPresetBase);
+            }
+            else if (menuItemID >= idAutosaveBase && menuItemID < idAutosaveBase + (int) std::size (autosaveChoices))
             {
                 const int minutes = autosaveChoices[menuItemID - idAutosaveBase];
                 settings.setAutosaveMinutes (minutes);
@@ -2069,12 +2178,14 @@ void MainComponent::applyLoadedProject()
     hasClipboard = false;
     selectedTrackIndex = 0;
     punchSession.active = false;
+    loopEnabled = false;   // Loop is not saved in the song
 
     trackArea.setSongMarkers (project.songStart, project.songEnd);
-    trackArea.setPunchMarkers (project.punchIn, project.punchOut, project.punchEnabled);
+    refreshPunchView();
     trackArea.rebuild();                 // the rows are made again, so their buttons need the focus rule again
     disableButtonFocus (trackArea);
     trackArea.repaintGrid();
+    stripPanel.clearPresetNames();       // "Preset: None" for every track of the opened song
     stripPanel.setTrack (project.getTrack (0), project.profile());
 
     transport.setSongEnd (project.songEnd);      // the transport stops at the song end marker of the loaded song

@@ -20,6 +20,10 @@ double scrollAfterZoom (double scrollPixels, double anchorX, double oldPps, doub
 /** How many bars apart the bar marks are drawn, so that they are at least `minSpacingPixels` apart: 1, 2, 4, 8 ... */
 int barStep (double secondsPerBar, double pixelsPerSecond, double minSpacingPixels = 40.0) noexcept;
 
+/** Into how many equal parts a beat is divided by the grid lines of the lanes: 1 (beat lines only), 2 (1/2 beat lines
+    too) or 4 (1/4 beat lines too), so that neighbouring lines are at least `minSpacingPixels` apart. */
+int beatDivisions (double secondsPerBeat, double pixelsPerSecond, double minSpacingPixels = 40.0) noexcept;
+
 /** The zoom that fits the time from `startSeconds` to `endSeconds` into `laneWidthPixels` (with a small margin). */
 double fitZoom (double startSeconds, double endSeconds, double laneWidthPixels) noexcept;
 } // namespace ts9::viewmath

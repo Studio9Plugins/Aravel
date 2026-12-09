@@ -90,15 +90,12 @@ public:
         }
         else
         {
-            const juce::String modelName (DeviceProfile::get (model).name);
-            const bool isModel12 = info.name.containsIgnoreCase (modelName);
             statusLabel.setText (info.name + " (" + info.typeName + ")  -  " + juce::String (info.activeInputs) + " in / "
                                    + juce::String (info.activeOutputs) + " out active  -  "
                                    + juce::String (info.sampleRate / 1000.0, 1) + " kHz"
                                    + (info.bitDepth > 0 ? " / " + juce::String (info.bitDepth) + "-bit" : juce::String())
                                    + "  -  buffer " + juce::String (info.bufferSize) + " samples ("
-                                   + juce::String (info.sampleRate > 0.0 ? 1000.0 * info.bufferSize / info.sampleRate : 0.0, 1) + " ms)"
-                                   + (isModel12 ? juce::String() : "\nThis is not a " + modelName + "."),
+                                   + juce::String (info.sampleRate > 0.0 ? 1000.0 * info.bufferSize / info.sampleRate : 0.0, 1) + " ms)",
                                  juce::dontSendNotification);
         }
 

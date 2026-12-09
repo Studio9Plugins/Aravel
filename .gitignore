@@ -2,10 +2,11 @@ build/
 cmake-build-*/
 Claude
 Plan
-images
+
 
 .vs/
 .idea/
 .vscode/
 *.user
 .DS_Store
+.gitignore

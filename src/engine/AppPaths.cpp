@@ -8,8 +8,8 @@ static juce::File documentsRoot() { return juce::File::getSpecialLocation (juce:
 juce::File getSettingsFolder()   { return appDataRoot().getChildFile (productName); }
 juce::File getSettingsFile()     { return getSettingsFolder().getChildFile ("settings.xml"); }
 juce::File getSongsFolder()          { return documentsRoot().getChildFile (productName).getChildFile ("Song"); }
-juce::File getPresetsFolder()        { return documentsRoot().getChildFile (productName).getChildFile ("Preset"); }
-juce::File getTemplatesFolder()      { return documentsRoot().getChildFile (productName).getChildFile ("Template"); }
+juce::File getPresetsFolder()        { return documentsRoot().getChildFile (productName).getChildFile ("Presets"); }
+juce::File getTemplatesFolder()      { return documentsRoot().getChildFile (productName).getChildFile ("Templates"); }
 juce::File getScratchProjectFolder() { return getSongsFolder().getChildFile ("Untitled"); }
 
 MigrationResult migrateLegacyData (const juce::File& appData)

@@ -16,6 +16,8 @@
 #include "engine/PlaybackEngine.h"
 #include "project/Project.h"
 #include "project/ProjectFile.h"
+#include "project/StripPreset.h"
+#include "project/SongTemplate.h"
 #include "project/ClipEdit.h"
 #include "project/ClipFade.h"
 #include "project/EditHistory.h"
@@ -354,21 +356,31 @@ struct SetupCheckTests : public juce::UnitTest
                 expect (c.ok);
         }
 
-        beginTest ("device checks: wrong device, missing channels, odd sample rate, no device");
+        beginTest ("device checks: any device name is accepted; missing channels and an odd sample rate are not");
         {
             DeviceInfo info;
             info.open = true;
+            info.name = "Model Mixer ASIO";   // the driver of every Model mixer, whichever model is connected
+            info.typeName = "ASIO";
+            info.activeInputs = 12;
+            info.activeOutputs = 10;
+            info.sampleRate = 48000.0;
+            info.bitDepth = 24;
+
+            for (const auto& c : setupcheck::checkDevice (info))
+                expect (c.ok);
+
             info.name = "Speakers";
             info.typeName = "ALSA";
             info.activeInputs = 2;
             info.activeOutputs = 2;
             info.sampleRate = 96000.0;
-            info.bitDepth = 24;
 
             const auto checks = setupcheck::checkDevice (info);
             expectEquals ((int) checks.size(), 3);
-            for (const auto& c : checks)
-                expect (! c.ok);
+            expect (checks[0].ok);   // the name is not checked
+            expect (! checks[1].ok);
+            expect (! checks[2].ok);
 
             expectEquals ((int) setupcheck::checkDevice (DeviceInfo()).size(), 1);
             expect (! setupcheck::checkDevice (DeviceInfo()).front().ok);
@@ -609,6 +621,15 @@ struct ViewMathTests : public juce::UnitTest
             expectEquals (barStep (2.0, 10.0), 2);        // 20 px per bar: every 2nd bar (40 px)
             expectEquals (barStep (2.0, 2.0), 16);        // 4 px per bar: every 16th bar (64 px)
             expectEquals (barStep (0.0, 30.0), 1);        // no bar length: no loop
+
+            // beat divisions: 1/2 beat lines from 80 px per beat, 1/4 beat lines from 160 px per beat (40 px apart)
+            expectEquals (beatDivisions (0.5, 100.0), 1);   // 50 px per beat
+            expectEquals (beatDivisions (0.5, 159.0), 1);   // 79.5 px
+            expectEquals (beatDivisions (0.5, 160.0), 2);   // 80 px: 1/2 beats are 40 px apart
+            expectEquals (beatDivisions (0.5, 300.0), 2);   // 150 px
+            expectEquals (beatDivisions (0.5, 320.0), 4);   // 160 px: 1/4 beats are 40 px apart
+            expectEquals (beatDivisions (0.5, 400.0), 4);   // the most zoomed in at 120 BPM
+            expectEquals (beatDivisions (0.0, 400.0), 1);   // no beat length
         }
 
         beginTest ("fit zooms to the range");
@@ -2617,8 +2638,10 @@ struct AppPathsTests : public juce::UnitTest
             expectEquals (apppaths::getSettingsFolder().getFileName(), juce::String ("Aravel"));
             expectEquals (apppaths::getSongsFolder().getFileName(), juce::String ("Song"));
             expectEquals (apppaths::getSongsFolder().getParentDirectory().getFileName(), juce::String ("Aravel"));
-            expectEquals (apppaths::getPresetsFolder().getFileName(), juce::String ("Preset"));
-            expectEquals (apppaths::getTemplatesFolder().getFileName(), juce::String ("Template"));
+            expectEquals (apppaths::getPresetsFolder().getFileName(), juce::String ("Presets"));
+            expectEquals (juce::String (apppaths::presetFileExtension), juce::String (".preset"));
+            expectEquals (apppaths::getTemplatesFolder().getFileName(), juce::String ("Templates"));
+            expectEquals (juce::String (apppaths::templateFileExtension), juce::String (".template"));
             expect (apppaths::getPresetsFolder().getParentDirectory() == apppaths::getSongsFolder().getParentDirectory());
             expect (apppaths::getTemplatesFolder().getParentDirectory() == apppaths::getSongsFolder().getParentDirectory());
             expectEquals (apppaths::getScratchProjectFolder().getFileName(), juce::String ("Untitled"));
@@ -5082,11 +5105,459 @@ struct LimiterTests : public juce::UnitTest
     }
 };
 
+struct StripPresetTests : public juce::UnitTest
+{
+    StripPresetTests() : juce::UnitTest ("StripPreset", "ts9") {}
+
+    static ChannelStripSettings sample()
+    {
+        ChannelStripSettings s;
+        s.enabled = { false, true, true, true, false, true };
+        s.clipGainDb = -3.5f;
+        s.phaseInvert = true;
+        s.tapeDriveDb = 12.3f;
+        s.tapeTone = 0.4f;
+        s.gateThresholdDb = -41.5f;
+        s.gateRatio = ChannelStripSettings::gateRatioHigh;
+        s.gateDetectorHighPass = true;
+        s.compThresholdDb = -22.5f;
+        s.compRatio = 4.5f;
+        s.compAttackMs = 0.3f;
+        s.compReleaseMs = 220.0f;
+        s.compMakeupDb = 5.5f;
+        s.eqHighPass = true;
+        s.eqFreqHz = { 120.0f, 350.0f, 3000.0f, 9000.0f };
+        s.eqGainDb = { 2.5f, -3.0f, 1.5f, 4.0f };
+        s.limiterCeiling = 2;
+        return s;
+    }
+
+    /** The text of a good preset, changed by `edit(root, strip)` (both are the parsed objects). */
+    static juce::String edited (const std::function<void (juce::DynamicObject&, juce::DynamicObject&)>& edit)
+    {
+        juce::var root;
+        juce::JSON::parse (strippreset::toJsonString (sample()), root);
+        auto stripVar = root.getProperty ("strip", juce::var());
+        edit (*root.getDynamicObject(), *stripVar.getDynamicObject());
+        return juce::JSON::toString (root);
+    }
+
+    void expectRefused (const juce::String& text, strippreset::Problem problem, const juce::String& mustMention = {})
+    {
+        const auto r = strippreset::fromJsonString (text);
+        expect (! r.ok);
+        expect (r.problem == problem);
+        expect (r.error.isNotEmpty());
+
+        if (mustMention.isNotEmpty())
+            expect (r.error.contains (mustMention), "The message should mention " + mustMention + ": " + r.error);
+    }
+
+    void runTest() override
+    {
+        using strippreset::Problem;
+
+        beginTest ("A preset keeps every setting except bypassAll");
+        {
+            auto s = sample();
+            s.bypassAll = true;
+
+            const auto text = strippreset::toJsonString (s);
+            expect (! text.contains ("bypassAll"));
+            expect (text.contains (strippreset::formatName));
+
+            const auto r = strippreset::fromJsonString (text);
+            expect (r.ok, r.error);
+
+            auto expected = s;
+            expected.bypassAll = false;
+            expect (r.strip == expected);
+            expect (! r.strip.bypassAll);
+
+            const auto defaults = strippreset::fromJsonString (strippreset::toJsonString (ChannelStripSettings()));
+            expect (defaults.ok, defaults.error);
+            expect (defaults.strip == ChannelStripSettings());
+        }
+
+        beginTest ("Values typed by hand at the edge of a range, and keys of a later version, are accepted");
+        {
+            const auto r = strippreset::fromJsonString (edited ([] (juce::DynamicObject& root, juce::DynamicObject& strip)
+            {
+                strip.setProperty ("compAttackMs", 0.1);        // the lower limit is the float 0.1f
+                strip.setProperty ("futureKey", 5);
+                root.setProperty ("futureKey", "later");
+            }));
+
+            expect (r.ok, r.error);
+            expectEquals (r.strip.compAttackMs, ChannelStripSettings::compAttackMinMs);
+        }
+
+        beginTest ("Damaged text is refused as damaged");
+        {
+            const auto good = strippreset::toJsonString (sample());
+
+            expectRefused ({}, Problem::damaged);
+            expectRefused ("   \n", Problem::damaged);
+            expectRefused ("{ this is not json", Problem::damaged);
+            expectRefused ("[1, 2, 3]", Problem::damaged);
+            expectRefused ("42", Problem::damaged);
+            expectRefused (good.substring (0, good.length() / 2), Problem::damaged);
+        }
+
+        beginTest ("A file that is not a matching preset is refused");
+        {
+            expectRefused (edited ([] (juce::DynamicObject& root, juce::DynamicObject&) { root.setProperty ("format", "aravel-song"); }), Problem::notAPreset);
+            expectRefused (edited ([] (juce::DynamicObject& root, juce::DynamicObject&) { root.removeProperty ("format"); }), Problem::notAPreset);
+            expectRefused (edited ([] (juce::DynamicObject& root, juce::DynamicObject&) { root.removeProperty ("formatVersion"); }), Problem::notAPreset);
+            expectRefused (edited ([] (juce::DynamicObject& root, juce::DynamicObject&) { root.setProperty ("formatVersion", 0); }), Problem::notAPreset);
+            expectRefused (edited ([] (juce::DynamicObject& root, juce::DynamicObject&) { root.removeProperty ("strip"); }), Problem::notAPreset);
+            expectRefused (edited ([] (juce::DynamicObject& root, juce::DynamicObject&) { root.setProperty ("strip", "none"); }), Problem::notAPreset);
+        }
+
+        beginTest ("A preset of a newer format is refused with its own message");
+        {
+            expectRefused (edited ([] (juce::DynamicObject& root, juce::DynamicObject&)
+                                   { root.setProperty ("formatVersion", strippreset::formatVersion + 1); }),
+                           Problem::newerVersion, "newer");
+        }
+
+        beginTest ("A missing, mistyped or out-of-range value refuses the whole preset and names the value");
+        {
+            expectRefused (edited ([] (juce::DynamicObject&, juce::DynamicObject& strip) { strip.removeProperty ("compRatio"); }), Problem::damaged, "compRatio");
+            expectRefused (edited ([] (juce::DynamicObject&, juce::DynamicObject& strip) { strip.setProperty ("compRatio", "loud"); }), Problem::damaged, "compRatio");
+            expectRefused (edited ([] (juce::DynamicObject&, juce::DynamicObject& strip) { strip.setProperty ("compRatio", 99.0); }), Problem::damaged, "compRatio");
+            expectRefused (edited ([] (juce::DynamicObject&, juce::DynamicObject& strip) { strip.setProperty ("clipGainDb", -50.0); }), Problem::damaged, "clipGainDb");
+            expectRefused (edited ([] (juce::DynamicObject&, juce::DynamicObject& strip) { strip.setProperty ("gateRatio", 7); }), Problem::damaged, "gateRatio");
+            expectRefused (edited ([] (juce::DynamicObject&, juce::DynamicObject& strip) { strip.setProperty ("limiterCeiling", 3); }), Problem::damaged, "limiterCeiling");
+            expectRefused (edited ([] (juce::DynamicObject&, juce::DynamicObject& strip) { strip.setProperty ("phaseInvert", 1); }), Problem::damaged, "phaseInvert");
+            expectRefused (edited ([] (juce::DynamicObject&, juce::DynamicObject& strip) { strip.setProperty ("eqFreqHz2", 50.0); }), Problem::damaged, "eqFreqHz2");
+            expectRefused (edited ([] (juce::DynamicObject&, juce::DynamicObject& strip) { strip.removeProperty ("eqGainDb3"); }), Problem::damaged, "eqGainDb3");
+            expectRefused (edited ([] (juce::DynamicObject&, juce::DynamicObject& strip) { strip.removeProperty ("enabled"); }), Problem::damaged, "enabled");
+            expectRefused (edited ([] (juce::DynamicObject&, juce::DynamicObject& strip)
+                                   { strip.setProperty ("enabled", juce::Array<juce::var> { true, false, true }); }),
+                           Problem::damaged, "enabled");
+            expectRefused (edited ([] (juce::DynamicObject&, juce::DynamicObject& strip)
+                                   { strip.setProperty ("enabled", juce::Array<juce::var> { true, true, "yes", true, true, true }); }),
+                           Problem::damaged, "enabled");
+        }
+
+        beginTest ("Preset names are made usable as file names");
+        {
+            expectEquals (strippreset::cleanName ("  Vocal Warm  "), juce::String ("Vocal Warm"));
+            expectEquals (strippreset::cleanName ("Vocal.preset"), juce::String ("Vocal"));
+            expectEquals (strippreset::cleanName ("Vocal.PRESET"), juce::String ("Vocal"));
+            expectEquals (strippreset::cleanName (".hidden"), juce::String ("hidden"));
+            expectEquals (strippreset::cleanName ("   "), juce::String());
+            expectEquals (strippreset::cleanName ("..."), juce::String());
+            expectEquals (strippreset::cleanName (".preset"), juce::String());
+            expectEquals (strippreset::cleanName ("CON"), juce::String());
+            expectEquals (strippreset::cleanName ("nul"), juce::String());
+
+            const auto odd = strippreset::cleanName ("a/b:c*d?e");
+            expect (odd.isNotEmpty() && ! odd.containsAnyOf ("/\\:*?\"<>|"));
+
+            expectEquals (strippreset::cleanName (juce::String::repeatedString ("x", 200)).length(), strippreset::maxNameLength);
+            expect (strippreset::getPresetFile (juce::File ("/tmp"), "Vocal").getFileName() == "Vocal.preset");
+            expectEquals (strippreset::getDisplayName (juce::File ("/tmp/Vocal Warm.preset")), juce::String ("Vocal Warm"));
+        }
+
+        beginTest ("Saving, listing, replacing and loading preset files");
+        {
+            const auto folder = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                                    .getChildFile ("ts9_presets_" + juce::Uuid().toString()).getChildFile ("Presets");
+            const auto root = folder.getParentDirectory();
+
+            expect (strippreset::listPresets (folder).empty());   // the folder does not exist yet
+
+            juce::String error;
+            const auto vocal = strippreset::getPresetFile (folder, "Vocal Warm");
+            expect (strippreset::save (sample(), vocal, error), error);   // creates the folder
+            expect (vocal.existsAsFile());
+            expectEquals (vocal.getFileExtension(), juce::String (".preset"));
+
+            expect (strippreset::save (ChannelStripSettings(), strippreset::getPresetFile (folder, "alpha"), error), error);
+            expect (strippreset::save (ChannelStripSettings(), strippreset::getPresetFile (folder, "Zed"), error), error);
+            folder.getChildFile ("notes.txt").replaceWithText ("not a preset");
+
+            const auto list = strippreset::listPresets (folder);
+            expectEquals ((int) list.size(), 3);
+
+            if ((int) list.size() == 3)
+            {
+                expectEquals (strippreset::getDisplayName (list[0]), juce::String ("alpha"));
+                expectEquals (strippreset::getDisplayName (list[1]), juce::String ("Vocal Warm"));
+                expectEquals (strippreset::getDisplayName (list[2]), juce::String ("Zed"));
+            }
+
+            const auto loaded = strippreset::load (vocal);
+            expect (loaded.ok, loaded.error);
+            expect (loaded.strip == sample());
+
+            auto changed = sample();
+            changed.compRatio = 8.0f;
+            expect (strippreset::save (changed, vocal, error), error);   // replaces
+            expectEquals ((int) strippreset::listPresets (folder).size(), 3);
+            expect (strippreset::load (vocal).strip == changed);
+
+            const auto missing = strippreset::load (folder.getChildFile ("gone.preset"));
+            expect (! missing.ok && missing.problem == Problem::missing);
+
+            const auto damaged = folder.getChildFile ("broken.preset");
+            damaged.replaceWithText ("{ \"format\": ");
+            const auto broken = strippreset::load (damaged);
+            expect (! broken.ok && broken.problem == Problem::damaged);
+
+            const auto foreign = folder.getChildFile ("foreign.preset");
+            foreign.replaceWithText ("{ \"hello\": \"world\" }");
+            const auto notPreset = strippreset::load (foreign);
+            expect (! notPreset.ok && notPreset.problem == Problem::notAPreset);
+
+            root.deleteRecursively();
+        }
+    }
+};
+
+struct SongTemplateTests : public juce::UnitTest
+{
+    SongTemplateTests() : juce::UnitTest ("SongTemplate", "ts9") {}
+
+    static Project sampleProject (Model m = Model::model12)
+    {
+        Project p (m);
+
+        for (int i = 0; i < p.getNumTracks(); ++i)
+        {
+            auto& t = p.getTrack (i);
+            t.name = "Name " + juce::String (i + 1);
+            t.strip.compRatio = (i % 2 == 0) ? 2.0f : 4.0f;
+            t.strip.tapeDriveDb = (i % 3 == 0) ? 3.0f : 6.0f;
+        }
+
+        p.getTrack (2).strip.phaseInvert = true;
+        p.getTrack (3).strip.bypassAll = true;
+        return p;
+    }
+
+    /** The text of a good template, changed by `edit(root, tracks)`: `tracks` is a copy of the track list whose
+        entries share their objects with the file, and it is put back after the edit. */
+    static juce::String edited (const std::function<void (juce::DynamicObject&, juce::Array<juce::var>&)>& edit)
+    {
+        juce::var root;
+        juce::JSON::parse (songtemplate::toJsonString (songtemplate::capture (sampleProject())), root);
+
+        auto tracksVar = root.getProperty ("tracks", juce::var());
+        juce::Array<juce::var> tracks = *tracksVar.getArray();
+        edit (*root.getDynamicObject(), tracks);
+        root.getDynamicObject()->setProperty ("tracks", tracks);
+        return juce::JSON::toString (root);
+    }
+
+    void expectRefused (const juce::String& text, songtemplate::Problem problem, const juce::String& mustMention = {})
+    {
+        const auto r = songtemplate::fromJsonString (text);
+        expect (! r.ok);
+        expect (r.problem == problem);
+        expect (r.error.isNotEmpty());
+
+        if (mustMention.isNotEmpty())
+            expect (r.error.contains (mustMention), "The message should mention " + mustMention + ": " + r.error);
+    }
+
+    void runTest() override
+    {
+        using songtemplate::Problem;
+
+        beginTest ("A template keeps the names and strips of all tracks of every model, but not bypassAll");
+        {
+            for (auto m : { Model::model12, Model::model16, Model::model24 })
+            {
+                const auto p = sampleProject (m);
+                const auto t = songtemplate::capture (p);
+                expectEquals ((int) t.tracks.size(), p.getNumTracks());
+                expect (! t.tracks[3].strip.bypassAll);
+
+                const auto text = songtemplate::toJsonString (t);
+                expect (! text.contains ("bypassAll"));
+                expect (text.contains (songtemplate::formatName));
+
+                const auto r = songtemplate::fromJsonString (text);
+                expect (r.ok, r.error);
+                expect (r.tmpl.model == m);
+                expectEquals ((int) r.tmpl.tracks.size(), p.getNumTracks());
+
+                if ((int) r.tmpl.tracks.size() == p.getNumTracks())
+                    for (int i = 0; i < p.getNumTracks(); ++i)
+                    {
+                        expectEquals (r.tmpl.tracks[(size_t) i].name, p.getTrack (i).name);
+                        expect (r.tmpl.tracks[(size_t) i].strip == t.tracks[(size_t) i].strip);
+                    }
+            }
+        }
+
+        beginTest ("Applying a template sets names and strips and keeps everything else, bypassAll included");
+        {
+            const auto t = songtemplate::capture (sampleProject());
+
+            Project target;
+            target.getTrack (0).name = "old";
+            target.getTrack (1).strip.bypassAll = true;
+            target.getTrack (1).muted = true;
+            target.getTrack (4).recordArmed = true;
+
+            expectEquals (songtemplate::checkFits (t, target), juce::String());
+            expect (songtemplate::apply (t, target));
+
+            expectEquals (target.getTrack (0).name, juce::String ("Name 1"));
+            expectEquals (target.getTrack (8).name, juce::String ("Name 9"));
+            expect (target.getTrack (2).strip.phaseInvert);
+            expectEquals (target.getTrack (1).strip.compRatio, 4.0f);
+            expect (target.getTrack (1).strip.bypassAll);       // the target's own switch stays on
+            expect (! target.getTrack (3).strip.bypassAll);     // the switch of the source song was not stored
+            expect (target.getTrack (1).muted);
+            expect (target.getTrack (4).recordArmed);
+        }
+
+        beginTest ("A template of another mixer model is not loaded and changes nothing");
+        {
+            const auto t16 = songtemplate::capture (sampleProject (Model::model16));
+
+            Project target;
+            const auto before = target.getTrack (0).name;
+            expect (songtemplate::checkFits (t16, target).isNotEmpty());
+            expect (! songtemplate::apply (t16, target));
+            expectEquals (target.getTrack (0).name, before);
+        }
+
+        beginTest ("Damaged text is refused as damaged");
+        {
+            const auto good = songtemplate::toJsonString (songtemplate::capture (sampleProject()));
+
+            expectRefused ({}, Problem::damaged);
+            expectRefused ("  \n", Problem::damaged);
+            expectRefused ("{ not json", Problem::damaged);
+            expectRefused ("[1, 2]", Problem::damaged);
+            expectRefused (good.substring (0, good.length() / 2), Problem::damaged);
+        }
+
+        beginTest ("A file that is not a matching template is refused");
+        {
+            expectRefused (edited ([] (juce::DynamicObject& root, juce::Array<juce::var>&) { root.setProperty ("format", "aravel-song"); }), Problem::notATemplate);
+            expectRefused (edited ([] (juce::DynamicObject& root, juce::Array<juce::var>&) { root.removeProperty ("format"); }), Problem::notATemplate);
+            expectRefused (edited ([] (juce::DynamicObject& root, juce::Array<juce::var>&) { root.removeProperty ("formatVersion"); }), Problem::notATemplate);
+            expectRefused (edited ([] (juce::DynamicObject& root, juce::Array<juce::var>&) { root.removeProperty ("tracks"); }), Problem::notATemplate);
+
+            // a strip preset and a song template are not interchangeable
+            const auto preset = strippreset::toJsonString (ChannelStripSettings());
+            expectRefused (preset, Problem::notATemplate);
+
+            const auto asPreset = strippreset::fromJsonString (songtemplate::toJsonString (songtemplate::capture (sampleProject())));
+            expect (! asPreset.ok && asPreset.problem == strippreset::Problem::notAPreset);
+        }
+
+        beginTest ("A template of a newer format is refused with its own message");
+        {
+            expectRefused (edited ([] (juce::DynamicObject& root, juce::Array<juce::var>&)
+                                   { root.setProperty ("formatVersion", songtemplate::formatVersion + 1); }),
+                           Problem::newerVersion, "newer");
+        }
+
+        beginTest ("A wrong model, track list, track name or strip value refuses the whole template and says where");
+        {
+            expectRefused (edited ([] (juce::DynamicObject& root, juce::Array<juce::var>&) { root.setProperty ("model", "model99"); }), Problem::damaged, "model");
+            expectRefused (edited ([] (juce::DynamicObject& root, juce::Array<juce::var>&) { root.removeProperty ("model"); }), Problem::damaged, "model");
+            expectRefused (edited ([] (juce::DynamicObject&, juce::Array<juce::var>& tracks) { tracks.removeLast(); }), Problem::damaged, "tracks");
+            expectRefused (edited ([] (juce::DynamicObject&, juce::Array<juce::var>& tracks) { tracks.set (1, "not an object"); }), Problem::damaged, "track 2");
+            expectRefused (edited ([] (juce::DynamicObject&, juce::Array<juce::var>& tracks) { tracks[1].getDynamicObject()->setProperty ("name", 5); }), Problem::damaged, "track 2");
+            expectRefused (edited ([] (juce::DynamicObject&, juce::Array<juce::var>& tracks)
+                                   { tracks[1].getDynamicObject()->setProperty ("name", juce::String::repeatedString ("x", 300)); }), Problem::damaged, "track 2");
+            expectRefused (edited ([] (juce::DynamicObject&, juce::Array<juce::var>& tracks)
+                                   { tracks[2].getProperty ("strip", juce::var()).getDynamicObject()->setProperty ("compRatio", 99.0); }), Problem::damaged, "track 3");
+            expectRefused (edited ([] (juce::DynamicObject&, juce::Array<juce::var>& tracks)
+                                   { tracks[2].getProperty ("strip", juce::var()).getDynamicObject()->removeProperty ("limiterCeiling"); }), Problem::damaged, "limiterCeiling");
+            expectRefused (edited ([] (juce::DynamicObject&, juce::Array<juce::var>& tracks) { tracks[4].getDynamicObject()->removeProperty ("strip"); }), Problem::damaged, "track 5");
+        }
+
+        beginTest ("Keys of a later version are ignored, and an empty track name is allowed");
+        {
+            const auto r = songtemplate::fromJsonString (edited ([] (juce::DynamicObject& root, juce::Array<juce::var>& tracks)
+            {
+                root.setProperty ("futureKey", 1);
+                tracks[0].getDynamicObject()->setProperty ("futureKey", "later");
+                tracks[1].getDynamicObject()->setProperty ("name", "");
+            }));
+
+            expect (r.ok, r.error);
+            expectEquals (r.tmpl.tracks[1].name, juce::String());
+        }
+
+        beginTest ("Template names are made usable as file names");
+        {
+            expectEquals (songtemplate::cleanName ("  Podcast 3 mics  "), juce::String ("Podcast 3 mics"));
+            expectEquals (songtemplate::cleanName ("Band.template"), juce::String ("Band"));
+            expectEquals (songtemplate::cleanName ("Band.preset"), juce::String ("Band.preset"));   // another extension is just part of the name
+            expectEquals (songtemplate::cleanName ("..."), juce::String());
+            expectEquals (songtemplate::cleanName ("lpt1"), juce::String());
+            expect (songtemplate::getTemplateFile (juce::File ("/tmp"), "Band").getFileName() == "Band.template");
+            expectEquals (songtemplate::getDisplayName (juce::File ("/tmp/Band.template")), juce::String ("Band"));
+        }
+
+        beginTest ("Saving, listing, replacing and loading template files");
+        {
+            const auto root = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("ts9_templates_" + juce::Uuid().toString());
+            const auto folder = root.getChildFile ("Templates");
+
+            expect (songtemplate::listTemplates (folder).empty());
+
+            juce::String error;
+            const auto t = songtemplate::capture (sampleProject());
+            const auto band = songtemplate::getTemplateFile (folder, "Band");
+            expect (songtemplate::save (t, band, error), error);
+            expect (band.existsAsFile());
+            expectEquals (band.getFileExtension(), juce::String (".template"));
+
+            expect (songtemplate::save (t, songtemplate::getTemplateFile (folder, "alpha"), error), error);
+            folder.getChildFile ("Voice.preset").replaceWithText ("a strip preset is not a template");   // other extensions are not listed
+            folder.getChildFile ("notes.txt").replaceWithText ("x");
+
+            const auto list = songtemplate::listTemplates (folder);
+            expectEquals ((int) list.size(), 2);
+
+            if ((int) list.size() == 2)
+            {
+                expectEquals (songtemplate::getDisplayName (list[0]), juce::String ("alpha"));
+                expectEquals (songtemplate::getDisplayName (list[1]), juce::String ("Band"));
+            }
+
+            const auto loaded = songtemplate::load (band);
+            expect (loaded.ok, loaded.error);
+            expectEquals (loaded.tmpl.tracks[0].name, juce::String ("Name 1"));
+
+            auto changed = t;
+            changed.tracks[0].name = "Lead";
+            expect (songtemplate::save (changed, band, error), error);   // replaces
+            expectEquals ((int) songtemplate::listTemplates (folder).size(), 2);
+            expectEquals (songtemplate::load (band).tmpl.tracks[0].name, juce::String ("Lead"));
+
+            const auto missing = songtemplate::load (folder.getChildFile ("gone.template"));
+            expect (! missing.ok && missing.problem == Problem::missing);
+
+            const auto broken = folder.getChildFile ("broken.template");
+            broken.replaceWithText ("{ \"format\": ");
+            const auto bad = songtemplate::load (broken);
+            expect (! bad.ok && bad.problem == Problem::damaged);
+
+            root.deleteRecursively();
+        }
+    }
+};
+
 static RecordSafetyTests recordSafetyTests;
 static SetupCheckTests setupCheckTests;
 static AppSettingsTests appSettingsTests;
 static AppPathsTests appPathsTests;
 static ProjectFileTests projectFileTests;
+static StripPresetTests stripPresetTests;
+static SongTemplateTests songTemplateTests;
 static DeviceProfileTests deviceProfileTests;
 static TempoTests tempoTests;
 static ViewMathTests viewMathTests;
