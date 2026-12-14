@@ -510,7 +510,10 @@ void MainComponent::refreshDeviceChannels()
     if (! off.isEmpty())
         infoLabel.setText ("The audio device has " + juce::String (info.activeInputs) + " in / " + juce::String (info.activeOutputs)
                                + " out, the " + project.profile().name + " has " + juce::String (project.profile().usbInputs) + " / "
-                               + juce::String (project.profile().usbOutputs) + ": tracks off: " + off.joinIntoString (", "),
+                               + juce::String (project.profile().usbOutputs) + ": tracks off: " + off.joinIntoString (", ")
+                               + (info.typeName.containsIgnoreCase ("CoreAudio")
+                                  && info.deviceInputs >= 0 && info.deviceInputs < project.profile().usbInputs
+                                      ? juce::String (" (set its format in Audio MIDI Setup, see Settings)") : juce::String()),
                            juce::dontSendNotification);
 }
 

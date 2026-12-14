@@ -117,6 +117,8 @@ DeviceInfo AudioEngine::getDeviceInfo() const
         info.typeName = device->getTypeName();
         info.activeInputs = device->getActiveInputChannels().countNumberOfSetBits();
         info.activeOutputs = device->getActiveOutputChannels().countNumberOfSetBits();
+        info.deviceInputs = device->getInputChannelNames().size();
+        info.deviceOutputs = device->getOutputChannelNames().size();
         info.sampleRate = device->getCurrentSampleRate();
         info.bitDepth = device->getCurrentBitDepth();
         info.bufferSize = device->getCurrentBufferSizeSamples();

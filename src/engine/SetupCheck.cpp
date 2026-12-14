@@ -93,6 +93,27 @@ Status classify (const PulseResult& r)
     return r.peakDb >= okThresholdDb ? Status::ok : Status::lowLevel;
 }
 
+juce::String channelsHint (const DeviceInfo& info, const DeviceProfile& profile)
+{
+    if (! info.open || (info.activeInputs >= profile.usbInputs && info.activeOutputs >= profile.usbOutputs))
+        return {};
+
+    const bool deviceHasEnough = (info.deviceInputs < 0 || info.deviceInputs >= profile.usbInputs)
+                              && (info.deviceOutputs < 0 || info.deviceOutputs >= profile.usbOutputs);
+
+    if (deviceHasEnough)
+        return "Enable all channels in Settings.";
+
+    const juce::String offered = "The device itself only offers " + juce::String (juce::jmax (0, info.deviceInputs)) + " in / "
+                               + juce::String (juce::jmax (0, info.deviceOutputs)) + " out: ";
+
+    if (info.typeName.containsIgnoreCase ("CoreAudio"))
+        return offered + "open Audio MIDI Setup (Applications > Utilities), select the " + juce::String (profile.name)
+             + ", set its Input and Output format to the multi-channel one, then restart Aravel.";
+
+    return offered + "check that the " + juce::String (profile.name) + " is in its normal audio interface mode (not DAW mode).";
+}
+
 std::vector<DeviceCheck> checkDevice (const DeviceInfo& info, const DeviceProfile& profile)
 {
     std::vector<DeviceCheck> checks;
@@ -116,7 +137,7 @@ std::vector<DeviceCheck> checkDevice (const DeviceInfo& info, const DeviceProfil
                                        + juce::String (info.activeOutputs) + " out)"
                                    : "The device has " + juce::String (info.activeInputs) + " in / " + juce::String (info.activeOutputs)
                                        + " out active; the " + modelName + " needs " + juce::String (profile.usbInputs) + " in / "
-                                       + juce::String (profile.usbOutputs) + " out. Enable all channels in Settings." });
+                                       + juce::String (profile.usbOutputs) + " out. " + channelsHint (info, profile) });
 
     const bool rateOk = std::abs (info.sampleRate - 44100.0) < 1.0 || std::abs (info.sampleRate - 48000.0) < 1.0;
     const bool depthOk = info.bitDepth == 0 || info.bitDepth >= 24;   // some drivers do not report a depth

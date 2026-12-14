@@ -13,6 +13,8 @@ struct DeviceInfo
     juce::String typeName;      // driver type: "ASIO", "Windows Audio", "CoreAudio", "ALSA" ...
     int activeInputs = 0;
     int activeOutputs = 0;
+    int deviceInputs = -1;      // channels the device offers, active or not; -1 = not known
+    int deviceOutputs = -1;
     double sampleRate = 0.0;
     int bitDepth = 0;
     int bufferSize = 0;         // samples
@@ -53,6 +55,11 @@ struct DeviceCheck
     bool ok = true;
     juce::String text;
 };
+
+/** Empty when the device has enough active channels for the model. Otherwise what to do about it: enable the
+    channels in Settings when the device offers them, or, when the device itself offers too few (a TASCAM mixer
+    whose macOS format is set to 2 channels in Audio MIDI Setup, or one in DAW mode), how to change that. */
+juce::String channelsHint (const DeviceInfo&, const DeviceProfile& profile = DeviceProfile::get (Model::model12));
 
 std::vector<DeviceCheck> checkDevice (const DeviceInfo&, const DeviceProfile& profile = DeviceProfile::get (Model::model12));
 

@@ -388,6 +388,37 @@ struct SetupCheckTests : public juce::UnitTest
             expect (! setupcheck::checkDevice (DeviceInfo()).front().ok);
         }
 
+        beginTest ("channels hint: enable them in Settings, or fix the device's own format");
+        {
+            DeviceInfo info;
+            info.open = true;
+            info.name = "Model 12";
+            info.typeName = "CoreAudio";
+            info.activeInputs = 12;
+            info.activeOutputs = 10;
+            info.deviceInputs = 12;
+            info.deviceOutputs = 10;
+            expect (setupcheck::channelsHint (info).isEmpty());
+
+            info.activeInputs = 2;          // the device has them, they are just not enabled
+            info.activeOutputs = 2;
+            expect (setupcheck::channelsHint (info).contains ("Enable all channels in Settings"));
+
+            info.deviceInputs = 2;          // macOS sees a 2-channel device: Audio MIDI Setup format
+            info.deviceOutputs = 2;
+            expect (setupcheck::channelsHint (info).contains ("Audio MIDI Setup"));
+            expect (! setupcheck::checkDevice (info)[1].ok);
+            expect (setupcheck::checkDevice (info)[1].text.contains ("Audio MIDI Setup"));
+
+            info.typeName = "ASIO";         // not macOS: no Audio MIDI Setup, point at the mixer mode
+            expect (! setupcheck::channelsHint (info).contains ("Audio MIDI Setup"));
+            expect (setupcheck::channelsHint (info).contains ("DAW mode"));
+
+            info.deviceInputs = -1;         // unknown device channels: the old advice
+            info.deviceOutputs = -1;
+            expect (setupcheck::channelsHint (info).contains ("Enable all channels in Settings"));
+        }
+
         beginTest ("the report names the track to fix and measures the latency");
         {
             DeviceInfo info;
