@@ -1,4 +1,5 @@
 #include "ui/MainComponent.h"
+#include "engine/MixdownExport.h"
 #include "engine/AppPaths.h"
 #include "engine/ClipRender.h"
 #include "engine/RecordSafety.h"
@@ -162,6 +163,17 @@ MainComponent::MainComponent()
         engine.getPlayback().setClips (track, clips);
     };
 
+    trackArea.onStatusMessage = [this] (const juce::String& message)
+    {
+        infoLabel.setText (message, juce::dontSendNotification);
+    };
+
+    // A clip was dragged onto another track (Ctrl: copy).
+    trackArea.onClipDroppedOnTrack = [this] (int from, int to, int clip, juce::int64 start, bool copy)
+    {
+        dropClipOnTrack (from, to, clip, start, copy);
+    };
+
     tempoLabel.addMouseListener (this, false);   // double-click to edit the BPM and time signature
 
     // Song markers: dragged on the ruler, or put at the playhead with the Set Start / Set End buttons.
@@ -176,6 +188,7 @@ MainComponent::MainComponent()
         auto& t = project.getTrack (track);
         history.record (track, clipsBefore, t.clips, takesBefore, t.takes, name);
         engine.getPlayback().setClips (track, t.clips);
+        trackArea.clearSelection();   // the selected clip may have gone with the take
         trackArea.refreshClips();
         infoLabel.setText (name + " (Undo brings it back)", juce::dontSendNotification);
     };
@@ -197,6 +210,16 @@ MainComponent::MainComponent()
     recordButton.onClick = [this] { startRecording(); };
     rwButton.onStateChange = [this] { updateShuttle(); };
     ffButton.onStateChange = [this] { updateShuttle(); };
+
+    allStripsButton.setToggleState (true, juce::dontSendNotification);
+    allStripsButton.setTooltip ("All Channel Strips: off switches the Channel Strip of every track off; on gives each track its own Channel Strip setting back");
+    allStripsButton.onClick = [this]
+    {
+        allStripsOn = allStripsButton.getToggleState();
+        stripPanel.setAllStripsOff (! allStripsOn);
+        syncPlaybackState();   // the tracks' own Channel Strip switches are never changed, so they come back as they were
+    };
+    addAndMakeVisible (allStripsButton);
 
     for (auto* b : { &rewindButton, &rwButton, &ffButton, &stopButton, &playButton, &recordButton })
     {
@@ -254,6 +277,7 @@ MainComponent::~MainComponent()
     juce::MenuBarModel::setMacMainMenu (nullptr);
    #endif
     stopTimer();
+    exportWindow.reset();
     setupCheckWindow.reset();
     settingsWindow.reset();
     engine.getDeviceManager().removeChangeListener (this);
@@ -785,9 +809,22 @@ void MainComponent::syncPlaybackState()
         const auto& t = project.getTrack (i);
         const bool visible = i < project.activeTrackCount();   // a hidden Main is not played
 
-        playback.setMuted (i, t.muted || ! visible);
-        playback.setSoloed (i, t.soloed && visible);
-        playback.setStripSettings (i, t.strip);
+        if (exportIsolatesMain)   // real-time export: only Main plays, whatever its mute / solo / visibility
+        {
+            playback.setMuted (i, i != project.profile().mainTrackIndex());
+            playback.setSoloed (i, false);
+        }
+        else
+        {
+            playback.setMuted (i, t.muted || ! visible);
+            playback.setSoloed (i, t.soloed && visible);
+        }
+        auto strip = t.strip;
+
+        if (! allStripsOn)
+            strip.bypassAll = true;   // All Channel Strips is off
+
+        playback.setStripSettings (i, strip);
     }
 }
 
@@ -897,6 +934,7 @@ void MainComponent::resized()
     deviceLabel.setBounds (header);
 
     auto footer = b.removeFromBottom (footerHeight).reduced (16, 0);
+    allStripsButton.setBounds (footer.removeFromLeft (minStripWidth).withSizeKeepingCentre (minStripWidth, 28));   // the transport starts after it
     for (auto* button : { &rewindButton, &rwButton, &ffButton, &stopButton, &playButton, &recordButton })
     {
         button->setBounds (footer.removeFromLeft (36).withSizeKeepingCentre (36, 36));   // square
@@ -1051,6 +1089,12 @@ void MainComponent::splitSelectedClip()
     if ((size_t) selection.clip >= clips.size())
     {
         trackArea.clearSelection();
+        return;
+    }
+
+    if (clips[(size_t) selection.clip].locked)
+    {
+        infoLabel.setText ("The clip is locked (right-click it, then Unlock clip)", juce::dontSendNotification);
         return;
     }
 
@@ -1262,6 +1306,16 @@ void MainComponent::mergeClips()
         return;
     }
 
+    for (const auto& c : track.clips)   // merging replaces all the clips of the track by one
+    {
+        if (c.locked)
+        {
+            infoLabel.setText ("Track " + trackName + " has a locked clip: unlock it before merging (right-click the clip, then Unlock clip)",
+                               juce::dontSendNotification);
+            return;
+        }
+    }
+
     // Is there room for the new file?
     juce::int64 first = track.clips.front().timelineStart, last = track.clips.front().timelineEnd();
     for (const auto& c : track.clips)
@@ -1331,6 +1385,12 @@ void MainComponent::deleteSelectedClip()
 
     auto& clips = project.getTrack (selection.track).clips;
 
+    if ((size_t) selection.clip < clips.size() && clips[(size_t) selection.clip].locked)
+    {
+        infoLabel.setText ("The clip is locked and cannot be deleted (right-click it, then Unlock clip)", juce::dontSendNotification);
+        return;
+    }
+
     const auto before = clips;
 
     if ((size_t) selection.clip < clips.size())
@@ -1393,6 +1453,146 @@ void MainComponent::pasteClip()
     infoLabel.setText ("Pasted the clip at the playhead on track " + juce::String (project.profile().getTrack (track).label)
                          + (conversion == ChannelConversion::dualMono ? " (mono clip plays on both channels)"
                             : conversion == ChannelConversion::mixToMono ? " (stereo clip plays as a mono mix)" : ""),
+                       juce::dontSendNotification);
+}
+
+void MainComponent::dropClipOnTrack (int fromTrack, int toTrack, int clipIndex, juce::int64 newStart, bool copy)
+{
+    const int tracks = project.activeTrackCount();
+
+    if (isRecordingNow() || fromTrack == toTrack || fromTrack < 0 || toTrack < 0 || fromTrack >= tracks || toTrack >= tracks
+        || clipIndex < 0 || (size_t) clipIndex >= project.getTrack (fromTrack).clips.size())
+    {
+        trackArea.refreshClips();
+        return;
+    }
+
+    const auto& clip = project.getTrack (fromTrack).clips[(size_t) clipIndex];
+    const auto& destination = project.getTrack (toTrack);
+
+    if (clip.locked && ! copy)
+    {
+        infoLabel.setText ("The clip is locked and cannot be moved (hold Ctrl to copy it to the other track)", juce::dontSendNotification);
+        trackArea.refreshClips();
+        return;
+    }
+
+    const auto conversion = getChannelConversion (clip.numChannels, destination.numChannels);
+
+    if (conversion == ChannelConversion::none)
+    {
+        transferClip (fromTrack, toTrack, clipIndex, newStart, copy);
+        return;
+    }
+
+    const auto destinationName = juce::String (project.profile().getTrack (toTrack).label);
+    const auto action = copy ? juce::String ("Copy") : juce::String ("Move");
+
+    const auto message = conversion == ChannelConversion::dualMono
+        ? "This is a mono clip and track " + destinationName + " is stereo.\n\nThe clip will play on both channels (dual mono)."
+        : "This is a stereo clip and track " + destinationName + " is mono.\n\nThe clip will play as a mono mix of its two channels.";
+
+    auto* window = new juce::AlertWindow (conversion == ChannelConversion::dualMono ? "Mono clip on a stereo track?"
+                                                                                       : "Stereo clip on a mono track?",
+                                          message + "\n\n" + action + " the clip to track " + destinationName + "?",
+                                          juce::MessageBoxIconType::QuestionIcon);
+    window->addButton (action, 1, juce::KeyPress (juce::KeyPress::returnKey));
+    window->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+
+    window->enterModalState (true,
+        juce::ModalCallbackFunction::create ([self = juce::Component::SafePointer<MainComponent> (this),
+                                              fromTrack, toTrack, clipIndex, newStart, copy] (int choice)
+        {
+            if (self.getComponent() == nullptr)
+                return;
+
+            if (choice == 1)
+                self->transferClip (fromTrack, toTrack, clipIndex, newStart, copy);
+            else
+                self->trackArea.refreshClips();
+        }),
+        true);
+}
+
+void MainComponent::transferClip (int fromTrack, int toTrack, int clipIndex, juce::int64 newStart, bool copy)
+{
+    const int tracks = project.activeTrackCount();
+
+    if (isRecordingNow() || fromTrack == toTrack || fromTrack < 0 || toTrack < 0 || fromTrack >= tracks || toTrack >= tracks
+        || clipIndex < 0 || (size_t) clipIndex >= project.getTrack (fromTrack).clips.size())
+    {
+        trackArea.refreshClips();
+        return;
+    }
+
+    auto& source = project.getTrack (fromTrack);
+    auto& destination = project.getTrack (toTrack);
+    const auto destinationName = juce::String (project.profile().getTrack (toTrack).label);
+
+    if (copy && (int) destination.takes.size() >= maxTakesPerTrack)
+    {
+        infoLabel.setText ("Track " + destinationName + " already has " + juce::String (maxTakesPerTrack)
+                             + " takes: delete one first, then copy the clip again",
+                           juce::dontSendNotification);
+        trackArea.refreshClips();
+        return;
+    }
+
+    if (source.clips[(size_t) clipIndex].locked && ! copy)   // (the question may have been open while the clip was locked)
+    {
+        infoLabel.setText ("The clip is locked and cannot be moved (hold Ctrl to copy it to the other track)", juce::dontSendNotification);
+        trackArea.refreshClips();
+        return;
+    }
+
+    Clip moved = source.clips[(size_t) clipIndex];
+    moved.timelineStart = juce::jmax ((juce::int64) 0, newStart);
+    moved.locked = false;   // the copy of a locked clip is not locked
+
+    const auto sourceBefore = source.clips;
+    const auto destinationClipsBefore = destination.clips;
+    const auto destinationTakesBefore = destination.takes;
+    juce::String takeName;
+
+    history.beginGroup();   // both tracks are undone together
+
+    if (copy)
+    {
+        // A copy is a new take of the destination track, and it plays there: the source clip stays where it is.
+        Take take;
+        take.number = destination.nextTakeNumber++;
+        take.name = "Take " + juce::String (take.number);
+        take.clip = moved;
+        take.clip.fadeInSamples = 0;    // a take has no fades
+        take.clip.fadeOutSamples = 0;
+        takeName = take.name;
+
+        destination.takes.push_back (take);
+        destination.clips.push_back (moved);
+        history.record (toTrack, destinationClipsBefore, destination.clips, destinationTakesBefore, destination.takes,
+                        "Copy clip to track");
+    }
+    else
+    {
+        // A move only reassigns the clip: no take is made, the audio file is the same.
+        source.clips.erase (source.clips.begin() + clipIndex);
+        destination.clips.push_back (moved);
+        history.record (fromTrack, sourceBefore, source.clips, "Move clip to track");
+        history.record (toTrack, destinationClipsBefore, destination.clips, "Move clip to track");
+    }
+
+    history.endGroup();
+
+    if (! copy)
+        engine.getPlayback().setClips (fromTrack, source.clips);
+
+    engine.getPlayback().setClips (toTrack, destination.clips);
+    trackArea.selectClip (toTrack, (int) destination.clips.size() - 1);
+    trackArea.refreshClips();
+
+    const auto sourceName = juce::String (project.profile().getTrack (fromTrack).label);
+    infoLabel.setText (copy ? "Copied the clip to track " + destinationName + " as " + takeName
+                            : "Moved the clip from track " + sourceName + " to track " + destinationName,
                        juce::dontSendNotification);
 }
 
@@ -1620,7 +1820,7 @@ namespace
 {
 enum MenuId { idNew = 1, idOpen, idSave, idSaveAs, idShowFolder, idCleanUnused, idQuit,
               idUndo, idRedo, idSplit, idCopy, idPaste, idDuplicate, idDelete, idMerge,
-              idSettings, idOptionsPunch, idOptionsLoop,
+              idSettings, idOptionsPunch, idOptionsLoop, idExportMain,
               idAutosaveBase = 20,     // 20 ... 24: the five autosave choices
               idPresetBase = 5000,     // 5001 ...: the Channel Strip Presets submenu (items of StripPanel::createPresetMenu)
               idTemplateBase = 7000 }; // 7001 ...: the Song Templates submenu (items of SongTemplateMenu::createMenu)
@@ -1667,6 +1867,8 @@ juce::PopupMenu MainComponent::getMenuForIndex (int topLevelMenuIndex, const juc
         menu.addSeparator();
         add (idSave,   "Save",             mod + "S",         ! recording);
         add (idSaveAs, "Save As...",       mod + "Shift+S",   ! recording);
+        menu.addSeparator();
+        add (idExportMain, "Export Main Mix...", {}, ! recording);
         menu.addSeparator();
         add (idShowFolder, "Show Project Folder", {}, true);
         add (idCleanUnused, "Clean Unused Files...", {}, true);
@@ -1732,6 +1934,7 @@ void MainComponent::menuItemSelected (int menuItemID, int)
         case idSaveAs:     saveProjectAs(); break;
         case idShowFolder: projectFolder.revealToUser(); break;
         case idCleanUnused: cleanUnusedFiles(); break;
+        case idExportMain: exportMainMix(); break;
         case idQuit:       juce::JUCEApplication::getInstance()->systemRequestedQuit(); break;
         case idUndo:       performUndo(); break;
         case idRedo:       performRedo(); break;
@@ -2234,6 +2437,118 @@ bool MainComponent::saveProject()
 
 /** File > Clean Unused Files: deletes the .wav files in the project's audio folder that no clip and no take uses
     (clips that were deleted, takes that were deleted, merge sources ...). Asks first and lists what it found. */
+/** File > Export Main Mix: checks the Main track, then opens the export window (modal: the song files must stay
+    where they are while it renders). */
+void MainComponent::exportMainMix()
+{
+    if (isRecordingNow())
+    {
+        infoLabel.setText ("Stop recording before exporting", juce::dontSendNotification);
+        return;
+    }
+
+    if (exportWindow != nullptr)
+    {
+        exportWindow->toFront (true);
+        return;
+    }
+
+    if (promptOpen)
+        return;
+
+    const int mainIndex = project.profile().mainTrackIndex();
+    const auto& mainTrack = project.getTrack (mainIndex);
+
+    const auto check = mixdown::checkMainTrack (mainTrack);
+
+    if (! check.ok)
+    {
+        showWarning ("Export Main Mix", check.error);
+        return;
+    }
+
+    const auto range = mixdown::resolveRange (project.songStart, project.songEnd, check);
+
+    if (! range.valid)
+    {
+        showWarning ("Export Main Mix", range.error);
+        return;
+    }
+
+    if (transport.getState() != TransportState::stopped)
+        transport.stop();
+
+    ExportMainMixComponent::Setup setup;
+    setup.source.clips = mainTrack.clips;
+    setup.source.sampleRate = getRateToSave() > 0.0 ? getRateToSave() : 48000.0;
+    setup.source.strip = mainTrack.strip;
+    setup.source.strip.bypassAll = setup.source.strip.bypassAll || ! allStripsOn;   // All Channel Strips off: Main's strip is off too
+    setup.check = check;
+    setup.range = range;
+    setup.songName = project.name;
+    setup.trackLabel = "Main (USB " + project.profile().getMainLabel() + ")";
+    const int wantedOutput = project.profile().getMainOutputChannel (project.mainOutput);
+    const auto deviceInfo = engine.getDeviceInfo();
+    setup.canPlayAudio = wantedOutput >= 0 && deviceInfo.open && wantedOutput + 2 <= deviceInfo.activeOutputs;
+
+    setup.onPlaybackPrepare = [safe = juce::Component::SafePointer<MainComponent> (this), start = range.start]
+    {
+        if (safe == nullptr)
+            return;
+
+        safe->exportIsolatesMain = true;
+        safe->syncPlaybackState();
+        safe->transport.stop();
+        safe->transport.locate (start);
+    };
+    setup.onPlaybackPlay = [safe = juce::Component::SafePointer<MainComponent> (this)]
+    {
+        if (safe != nullptr)
+            safe->transport.play();
+    };
+    setup.onPlaybackStop = [safe = juce::Component::SafePointer<MainComponent> (this)]
+    {
+        if (safe == nullptr)
+            return;
+
+        safe->transport.stop();
+        safe->exportIsolatesMain = false;
+        safe->syncPlaybackState();
+    };
+    setup.onStatus = [safe = juce::Component::SafePointer<MainComponent> (this)] (const juce::String& message)
+    {
+        if (safe != nullptr)
+            safe->infoLabel.setText (message, juce::dontSendNotification);
+    };
+    setup.onClose = [safe = juce::Component::SafePointer<MainComponent> (this)]
+    {
+        juce::MessageManager::callAsync ([safe]
+        {
+            if (safe != nullptr && safe->exportWindow != nullptr)
+            {
+                safe->exportWindow->exitModalState (0);
+                safe->exportWindow.reset();
+            }
+        });
+    };
+
+    exportWindow = std::make_unique<ToolWindow> ("Export Main Mix",
+        new ExportMainMixComponent (std::move (setup), settings),
+        [safe = juce::Component::SafePointer<MainComponent> (this)]
+        {
+            juce::MessageManager::callAsync ([safe]
+            {
+                if (safe != nullptr && safe->exportWindow != nullptr)
+                {
+                    safe->exportWindow->exitModalState (0);
+                    safe->exportWindow.reset();
+                }
+            });
+        });
+
+    exportWindow->enterModalState (true, nullptr, false);
+}
+
 void MainComponent::cleanUnusedFiles()
 {
     if (isRecordingNow())

@@ -7,6 +7,24 @@
 
 namespace ts9
 {
+namespace
+{
+/** The width of `text` at 10 pt. */
+int textWidthFor (const juce::String& text, bool bold)
+{
+    juce::GlyphArrangement glyphs;
+    glyphs.addLineOfText (juce::Font (juce::FontOptions (10.0f, bold ? juce::Font::bold : juce::Font::plain)), text, 0.0f, 0.0f);
+    return (int) std::ceil (glyphs.getBoundingBox (0, -1, true).getWidth());
+}
+
+/** The width of a ruler flag that shows `text` (bold) with a little padding. */
+int flagWidthFor (const juce::String& text)   { return textWidthFor (text, true) + 10; }
+
+constexpr int playheadFlagY = 36;        // the playhead time flag sits in the third row of the ruler (song flags: first row, punch flags: second)
+constexpr int playheadFlagHeight = 14;
+constexpr int flagRepaintPad = 96;       // how far the playhead time flag reaches to either side of the playhead
+}
+
 // ---------------------------------------------------------------- Ruler
 void TrackArea::Ruler::paint (juce::Graphics& g)
 {
@@ -27,6 +45,12 @@ void TrackArea::Ruler::paint (juce::Graphics& g)
     int bar = juce::jmax (0, (int) std::floor ((view.scrollPixels / view.pixelsPerSecond) / secondsPerBar));
     bar -= bar % step;
 
+    // Under each bar number the time of the bar line: "HH:mm.ss" zoomed out, "mm.ss" zoomed in. It is left out where
+    // the bar lines are too close together for it.
+    const bool compactTime = viewmath::useCompactTime (view.pixelsPerSecond);
+    const int timeWidth = textWidthFor (compactTime ? "00.00.000" : "00:00.00", false) + 4;
+    const bool showTimes = step * secondsPerBar * view.pixelsPerSecond >= (double) (timeWidth + 6);
+
     for (double s = bar * secondsPerBar;; s += step * secondsPerBar, bar += step)
     {
         const int x = TrackRow::headerWidth + view.xForSeconds (s);
@@ -36,7 +60,14 @@ void TrackArea::Ruler::paint (juce::Graphics& g)
         g.setColour (colours::border);
         g.drawVerticalLine (x, 32.0f, (float) getHeight());   // the top rows are for the song and punch markers
         g.setColour (colours::mutedText);
-        g.drawText (juce::String (bar + 1), x + 4, 34, 40, getHeight() - 34, juce::Justification::centredLeft);
+        g.setFont (juce::FontOptions (11.0f));
+        g.drawText (juce::String (bar + 1), x + 4, 31, 40, 13, juce::Justification::centredLeft);
+
+        if (showTimes)
+        {
+            g.setFont (juce::FontOptions (10.0f));
+            g.drawText (viewmath::formatTimestamp (s, compactTime), x + 4, 43, timeWidth, 12, juce::Justification::centredLeft);
+        }
     }
 }
 
@@ -155,6 +186,31 @@ void TrackArea::List::rebuild()
         {
             if (onTakesChanged != nullptr)
                 onTakesChanged (track, clipsBefore, takesBefore, name);
+        };
+        row->onTrackAtPoint = [this, r = row.get()] (juce::Point<int> p)
+        {
+            const auto q = p + r->getPosition();   // in the coordinates of the list
+
+            for (size_t i = 0; i < rows.size(); ++i)
+                if (rows[i]->getBounds().contains (q))
+                    return (int) i;
+
+            return -1;
+        };
+        row->onDropTargetHover = [this] (int target)
+        {
+            for (size_t i = 0; i < rows.size(); ++i)
+                rows[i]->setDropTarget ((int) i == target);
+        };
+        row->onStatusMessage = [this] (const juce::String& message)
+        {
+            if (onStatusMessage != nullptr)
+                onStatusMessage (message);
+        };
+        row->onClipDroppedOnTrack = [this] (int from, int to, int clip, juce::int64 start, bool copy)
+        {
+            if (onClipDroppedOnTrack != nullptr)
+                onClipDroppedOnTrack (from, to, clip, start, copy);
         };
         addAndMakeVisible (*row);
         rows.push_back (std::move (row));
@@ -291,6 +347,16 @@ TrackArea::TrackArea (Project& p)
     {
         if (onClipsChanged != nullptr)
             onClipsChanged (track, before, name);
+    };
+    list.onStatusMessage = [this] (const juce::String& message)
+    {
+        if (onStatusMessage != nullptr)
+            onStatusMessage (message);
+    };
+    list.onClipDroppedOnTrack = [this] (int from, int to, int clip, juce::int64 start, bool copy)
+    {
+        if (onClipDroppedOnTrack != nullptr)
+            onClipDroppedOnTrack (from, to, clip, start, copy);
     };
     list.onTakesChanged = [this] (int track, const std::vector<Clip>& clipsBefore, const std::vector<Take>& takesBefore,
                                   const juce::String& name)
@@ -597,6 +663,10 @@ void TrackArea::setPlayheadSeconds (double seconds, bool running)
         repaint (oldX - 2, 0, 6, height);
         repaint (newX - 20, 0, 28, height);
     }
+
+    // The time flag on the ruler moves with the playhead and reaches to either side of it.
+    repaint (oldX - flagRepaintPad, playheadFlagY, 2 * flagRepaintPad, playheadFlagHeight);
+    repaint (newX - flagRepaintPad, playheadFlagY, 2 * flagRepaintPad, playheadFlagHeight);
 }
 
 void TrackArea::paint (juce::Graphics& g)
@@ -642,6 +712,9 @@ void TrackArea::paintOverChildren (juce::Graphics& g)
     const int x = TrackRow::headerWidth + view.xForSeconds (playheadSeconds);
     const int right = TrackRow::headerWidth + getLaneWidth();
 
+    // Time stamps on the flags and the playhead: "HH:mm.ss" zoomed out, "mm.ss" zoomed in.
+    const bool compactTime = viewmath::useCompactTime (view.pixelsPerSecond);
+
     // Song markers: the lanes outside the song are dimmed, and each marker has a line and a flag on the ruler.
     if (view.sampleRate > 0.0)
     {
@@ -671,15 +744,17 @@ void TrackArea::paintOverChildren (juce::Graphics& g)
             if (mx < laneLeft || mx >= right)
                 return;
 
-            constexpr int flagWidth = 40;
-            const int flagX = flagOnLeft ? mx + 2 - flagWidth : mx;
+            const auto text = label + " " + viewmath::formatTimestamp ((double) samples / view.sampleRate, compactTime);
+            const int flagWidth = flagWidthFor (text);
+            const bool toTheLeft = flagOnLeft || mx + flagWidth > right;   // a flag that would run past the right edge turns round
+            const int flagX = juce::jmax (laneLeft, toTheLeft ? mx + 2 - flagWidth : mx);
 
             g.setColour (colour);
             g.fillRect (mx, 0, 2, lanesBottom);
-            g.fillRect (juce::jmax (laneLeft, flagX), 2, flagWidth, 14);
+            g.fillRect (flagX, 2, flagWidth, 14);
             g.setColour (colours::background);
             g.setFont (juce::FontOptions (10.0f, juce::Font::bold));
-            g.drawText (label, juce::jmax (laneLeft, flagX), 2, flagWidth, 14, juce::Justification::centred);
+            g.drawText (text, flagX, 2, flagWidth, 14, juce::Justification::centred);
         };
 
         drawMarker (view.songStart, juce::Colour (0xff4caf7d), "START", false);
@@ -727,6 +802,16 @@ void TrackArea::paintOverChildren (juce::Graphics& g)
     {
         g.setColour (colours::playhead);
         g.fillRect (x, 0, 2, getHeight() - scrollBarHeight);
+
+        // The playhead time in the third row of the ruler, to the right of the playhead (to the left near the right edge).
+        const auto text = viewmath::formatTimestamp (playheadSeconds, compactTime);
+        const int flagWidth = flagWidthFor (text);
+        const int flagX = juce::jmax (TrackRow::headerWidth, x + flagWidth > right ? x + 2 - flagWidth : x);
+
+        g.fillRect (flagX, playheadFlagY, flagWidth, playheadFlagHeight);
+        g.setColour (colours::background);
+        g.setFont (juce::FontOptions (10.0f, juce::Font::bold));
+        g.drawText (text, flagX, playheadFlagY, flagWidth, playheadFlagHeight, juce::Justification::centred);
     }
 }
 } // namespace ts9

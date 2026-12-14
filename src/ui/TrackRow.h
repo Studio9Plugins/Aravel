@@ -85,10 +85,27 @@ public:
     ClipsChangedCallback onClipsChanged;                          // a clip was moved, trimmed, comped ...
     TakesChangedCallback onTakesChanged;                          // a take was deleted
 
+    /** While a clip is dragged: the index of the track row that contains this point (in this row's coordinates), or -1. */
+    std::function<int (juce::Point<int>)> onTrackAtPoint;
+
+    /** While a clip is dragged over another track: that track's index (or -1 when it is back over its own row), so it can be highlighted. */
+    std::function<void (int track)> onDropTargetHover;
+
+    /** A clip was dropped on another track: from, to, the clip's index on the first track, where it starts on the timeline,
+        and whether to copy (Ctrl held: a copy makes a new take) instead of move. */
+    std::function<void (int fromTrack, int toTrack, int clipIndex, juce::int64 newStart, bool copy)> onClipDroppedOnTrack;
+
+    /** A short message for the info line (a lock stopped an edit, a take was renamed ...). */
+    std::function<void (const juce::String&)> onStatusMessage;
+
+    /** Outlines this row as the place a dragged clip would land. */
+    void setDropTarget (bool isTarget);
+
     /** Updates the Takes button (count, enabled) after takes were added, removed or restored by undo. */
     void refreshTakes();
 
     void paint (juce::Graphics&) override;
+    void paintOverChildren (juce::Graphics&) override;
     void resized() override;
     void mouseDown (const juce::MouseEvent&) override;
     void mouseDrag (const juce::MouseEvent&) override;
@@ -131,6 +148,9 @@ private:
     int index;
     bool selected = false;
 
+    bool dropTarget = false;              // a clip dragged from another track would land here
+    int hoverTrack = -1;                  // the row the dragged clip is over (-1: its own)
+
     DragMode dragMode = DragMode::none;
     int dragClip = -1;                    // clip being dragged, or -1
     bool dragActive = false;              // the mouse moved far enough to count as a drag
@@ -139,6 +159,13 @@ private:
     juce::int64 swipeStart = 0, swipeEnd = 0;   // the swiped range (samples)
     Clip dragOriginal;                    // the clip as it was when the drag started
     std::vector<Clip> dragBefore;         // the whole clip list when the drag started (for undo)
+
+    // Renaming a take: double-click its name in the Takes block, Enter saves, Escape cancels.
+    void beginRenameTake (int lane);
+    void finishRenameTake (bool commit);
+    juce::TextEditor takeNameEditor;
+    int renamingTake = -1;
+    juce::int64 dragNewStart = 0;         // where a locked clip's copy would start (a locked clip itself never moves)
 
     juce::Label nameLabel;
     juce::TextButton recButton { "R" }, muteButton { "M" }, soloButton { "S" };

@@ -11,6 +11,7 @@
 #include "transport/InternalTransport.h"
 #include "ui/PanelSplitter.h"
 #include "ui/SongTemplateMenu.h"
+#include "ui/ExportMainMixComponent.h"
 #include "ui/StripPanel.h"
 #include "ui/TrackArea.h"
 #include "ui/ToolWindow.h"
@@ -54,6 +55,8 @@ private:
     // Song (project) folder (<Name>/<Name>.aravel + audio/)
     void openStartupProject();
     void cleanUnusedFiles();
+    void exportMainMix();   // File > Export Main Mix
+    bool exportIsolatesMain = false;   // a real-time export is running: only Main is heard (the tracks' own mute / solo stay as they are)
     void performCleanUnusedFiles();
     juce::String renameProject (const juce::String& newName);   // an error text, or empty when it worked
     bool loadProject (const juce::File& folder);           // false: nothing changed
@@ -101,6 +104,11 @@ private:
     void deleteSelectedClip();
     void copySelectedClip();
     void pasteClip();
+
+    /** A clip was dragged onto another track: moves it (Ctrl: copies it as a new take). Asks first when a mono clip
+        goes to a stereo track or a stereo clip to a mono track. */
+    void dropClipOnTrack (int fromTrack, int toTrack, int clipIndex, juce::int64 newStart, bool copy);
+    void transferClip (int fromTrack, int toTrack, int clipIndex, juce::int64 newStart, bool copy);
     void duplicateSelectedClip();
     void applyMainOutput();
     void refreshDeviceChannels();
@@ -187,6 +195,8 @@ private:
                                    BinaryData::Play_Active_png, BinaryData::Play_Active_pngSize },
                     recordButton { "Record (R)", BinaryData::Record_Idle_png, BinaryData::Record_Idle_pngSize,
                                    BinaryData::Record_Active_png, BinaryData::Record_Active_pngSize };
+    ToggleSwitch allStripsButton { "All Channel Strips" };   // on (default): every track's strip works as set; off: all strips bypassed
+    bool allStripsOn = true;                                 // not saved with the song: always on at start
     juce::TooltipWindow tooltipWindow { nullptr, 700 };   // the buttons have no text, so they have tooltips
     juce::Label timeLabel, barsLabel, tempoLabel, infoLabel, diskLabel;
 
@@ -220,6 +230,6 @@ private:
     std::unique_ptr<juce::FileChooser> fileChooser;
 
     // Declared last, so they are deleted first (their contents use the engine and the settings).
-    std::unique_ptr<ToolWindow> settingsWindow, setupCheckWindow;
+    std::unique_ptr<ToolWindow> settingsWindow, setupCheckWindow, exportWindow;
 };
 } // namespace ts9

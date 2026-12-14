@@ -5,7 +5,7 @@ cmake_minimum_required(VERSION 3.22)
 # ignores it and builds for the version of the SDK that is installed. Set it back to 11.0 if 10.13 does not work.
 set(CMAKE_OSX_DEPLOYMENT_TARGET "10.13" CACHE STRING "Minimum macOS version")
 
-project(Aravel VERSION 0.1.12 LANGUAGES C CXX)
+project(Aravel VERSION 0.3.3 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -56,6 +56,7 @@ set(TS9_LOGIC_SOURCES
     src/engine/CaptureEngine.cpp
     src/engine/PlaybackEngine.cpp
     src/engine/ClipRender.cpp
+    src/engine/MixdownExport.cpp
     src/engine/SetupCheck.cpp
     src/engine/AppSettings.cpp
     src/engine/AppPaths.cpp
@@ -142,6 +143,7 @@ if(TS9_BUILD_APP)
         src/ui/MainComponent.cpp
         src/ui/StripPanel.cpp
         src/ui/SongTemplateMenu.cpp
+        src/ui/ExportMainMixComponent.cpp
         src/ui/SettingsComponent.cpp
         src/ui/SetupCheckComponent.cpp
         src/ui/TrackRow.cpp

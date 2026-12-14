@@ -33,6 +33,10 @@ public:
 
     std::function<void (const ChannelStripSettings&)> onSettingsChanged;
 
+    /** The All Channel Strips switch in the transport bar is off: every strip is bypassed, whatever the track's own
+        switch says. The panel shows its Channel Strip switch off and locked; the track's own state is not changed. */
+    void setAllStripsOff (bool off);
+
     /** The gain reduction of the shown track's Gate/Expander, Compressor and Limiter in dB (0 or negative); call it from a timer. */
     void setReductionMeters (float gateReductionDb, float compressorReductionDb, float limiterReductionDb);
 
@@ -54,6 +58,8 @@ public:
     void resized() override;
 
 private:
+    bool allStripsOff = false;
+    bool isBypassed() const noexcept   { return current.bypassAll || allStripsOff; }
     void showSettings();
     void updateEnabledStates();
     void settingsEdited();

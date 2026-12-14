@@ -105,6 +105,39 @@ void AppSettings::setAutosaveMinutes (int minutes)
         props->setValue ("autosaveMinutes", minutes);
 }
 
+juce::String AppSettings::getExportFolder() const        { return props->getValue ("exportFolder", juce::String()); }
+void AppSettings::setExportFolder (const juce::String& f) { props->setValue ("exportFolder", f); }
+
+int AppSettings::getExportSampleRate() const
+{
+    const int rate = props->getIntValue ("exportSampleRate", 0);
+    return (rate == 44100 || rate == 48000) ? rate : 0;
+}
+
+void AppSettings::setExportSampleRate (int rate)
+{
+    if (rate == 44100 || rate == 48000)
+        props->setValue ("exportSampleRate", rate);
+}
+
+int AppSettings::getExportBitDepth() const
+{
+    const int bits = props->getIntValue ("exportBitDepth", 24);
+    return bits == 16 ? 16 : 24;
+}
+
+void AppSettings::setExportBitDepth (int bits)
+{
+    if (bits == 16 || bits == 24)
+        props->setValue ("exportBitDepth", bits);
+}
+
+bool AppSettings::getExportRealtime() const           { return props->getBoolValue ("exportRealtime", false); }
+void AppSettings::setExportRealtime (bool realtime)   { props->setValue ("exportRealtime", realtime); }
+
+bool AppSettings::getExportDither() const             { return props->getBoolValue ("exportDither", true); }
+void AppSettings::setExportDither (bool dither)       { props->setValue ("exportDither", dither); }
+
 bool AppSettings::getLatencyAuto() const              { return props->getBoolValue ("latencyAuto", true); }
 void AppSettings::setLatencyAuto (bool automatic)     { props->setValue ("latencyAuto", automatic); }
 

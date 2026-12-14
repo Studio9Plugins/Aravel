@@ -4,7 +4,8 @@ name: build
 #  - every push / pull request: build + unit tests, packages kept as workflow artifacts
 #  - push of a tag such as v0.1.0-beta: also creates a GitHub pre-release with the packages
 #  - packages: Linux = .zip, Windows = .zip, macOS = a .zip that contains the signed, notarised .dmg
-#    (without the Apple secrets: a .zip of the unsigned .app)
+#    (without the Apple secrets: a .zip of the unsigned .app). Every zip also holds README.md, LICENSE and
+#    docs/Aravel_Quick_Start_Guide.pdf (the build fails if one of them is missing from the repository).
 on:
   push:
     branches: [main]
@@ -124,7 +125,7 @@ jobs:
           NAME="Aravel-${{ steps.ver.outputs.full }}-Linux-x64"
           mkdir -p "dist/$NAME"
           BIN=$(find build/Aravel_artefacts -type f -name Aravel -perm -u+x | head -n 1)
-          cp "$BIN" README.md "dist/$NAME/"
+          cp "$BIN" README.md LICENSE docs/Aravel_Quick_Start_Guide.pdf "dist/$NAME/"
           (cd dist && zip -q -r "$NAME.zip" "$NAME")   # zip keeps the executable bit of the program
           echo "PACKAGE=dist/$NAME.zip" >> "$GITHUB_ENV"
 
@@ -134,7 +135,7 @@ jobs:
           NAME="Aravel-${{ steps.ver.outputs.full }}-Windows-x64"
           mkdir -p "dist/$NAME"
           EXE=$(find build/Aravel_artefacts -type f -name Aravel.exe | head -n 1)
-          cp "$EXE" README.md "dist/$NAME/"
+          cp "$EXE" README.md LICENSE docs/Aravel_Quick_Start_Guide.pdf "dist/$NAME/"
           (cd dist && 7z a -tzip "$NAME.zip" "$NAME" > /dev/null)
           echo "PACKAGE=dist/$NAME.zip" >> "$GITHUB_ENV"
 
@@ -229,8 +230,10 @@ jobs:
           # 4. Final Gatekeeper check
           spctl --assess --type execute --verbose "$APP"
 
-          # 5. The signed, notarised, stapled .dmg goes into a zip file (the .dmg itself is not changed)
-          (cd dist && zip -q "$NAME.zip" "$NAME.dmg")
+          # 5. The signed, notarised, stapled .dmg goes into a zip file (the .dmg itself is not changed),
+          #    together with the Quick Start Guide, the licence and the README
+          cp README.md LICENSE docs/Aravel_Quick_Start_Guide.pdf dist/
+          (cd dist && zip -q "$NAME.zip" "$NAME.dmg" README.md LICENSE Aravel_Quick_Start_Guide.pdf)
           unzip -l "dist/$NAME.zip"
           echo "PACKAGE=dist/$NAME.zip" >> "$GITHUB_ENV"
 
@@ -239,8 +242,10 @@ jobs:
         run: |
           NAME="Aravel-${{ steps.ver.outputs.full }}-macOS-UNSIGNED"
           APP=$(find build/Aravel_artefacts -type d -name Aravel.app | head -n 1)
-          mkdir -p dist
-          ditto -c -k --keepParent "$APP" "dist/$NAME.zip"
+          mkdir -p "dist/$NAME"
+          ditto "$APP" "dist/$NAME/Aravel.app"
+          cp README.md LICENSE docs/Aravel_Quick_Start_Guide.pdf "dist/$NAME/"
+          ditto -c -k --keepParent "dist/$NAME" "dist/$NAME.zip"
           echo "PACKAGE=dist/$NAME.zip" >> "$GITHUB_ENV"
 
       - name: Remove signing keychain

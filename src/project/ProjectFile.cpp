@@ -112,6 +112,10 @@ static juce::var clipToVar (const Clip& c, const juce::File& folder)
     o->setProperty ("fadeIn", c.fadeInSamples);
     o->setProperty ("fadeOut", c.fadeOutSamples);
     o->setProperty ("channels", c.numChannels);
+
+    if (c.locked)
+        o->setProperty ("locked", true);   // only written when set: songs without locked clips are saved as before
+
     return juce::var (o);
 }
 
@@ -216,6 +220,7 @@ void addClip (FingerprintHasher& f, const Clip& c, const juce::File& folder)
     f.add (c.fadeInSamples);
     f.add (c.fadeOutSamples);
     f.add (c.numChannels);
+    f.add (c.locked);
 }
 } // namespace
 
@@ -392,6 +397,7 @@ static bool clipFromVar (const juce::var& v, const juce::File& folder, Clip& c)
     c.fadeInSamples = juce::jmax ((juce::int64) 0, getInt64 (v, "fadeIn", 0));
     c.fadeOutSamples = juce::jmax ((juce::int64) 0, getInt64 (v, "fadeOut", 0));
     c.numChannels = (int) juce::jlimit ((juce::int64) 1, (juce::int64) 2, getInt64 (v, "channels", 1));
+    c.locked = getBool (v, "locked", false);
 
     if (c.file == juce::File() || c.length <= 0)
         return false;

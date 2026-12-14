@@ -10,6 +10,7 @@
 #include "engine/AppSettings.h"
 #include "engine/ClipRender.h"
 #include "engine/DeviceProfile.h"
+#include "engine/MixdownExport.h"
 #include "engine/RecordSafety.h"
 #include "engine/SetupCheck.h"
 #include "engine/WavWriter.h"
@@ -631,6 +632,22 @@ struct ViewMathTests : public juce::UnitTest
             expectEquals (beatDivisions (0.5, 320.0), 4);   // 160 px: 1/4 beats are 40 px apart
             expectEquals (beatDivisions (0.5, 400.0), 4);   // the most zoomed in at 120 BPM
             expectEquals (beatDivisions (0.0, 400.0), 1);   // no beat length
+        }
+
+        beginTest ("ruler time stamps: HH:mm.ss zoomed out, mm.ss.mmm zoomed in");
+        {
+            expectEquals (formatTimestamp (0.0, false), juce::String ("00:00.00"));
+            expectEquals (formatTimestamp (65.9, false), juce::String ("00:01.05"));
+            expectEquals (formatTimestamp (3930.0, false), juce::String ("01:05.30"));
+            expectEquals (formatTimestamp (-3.0, false), juce::String ("00:00.00"));   // never negative
+            expectEquals (formatTimestamp (65.9, true), juce::String ("01.05.900"));
+            expectEquals (formatTimestamp (0.0, true), juce::String ("00.00.000"));
+            expectEquals (formatTimestamp (2.0, true), juce::String ("00.02.000"));
+            expectEquals (formatTimestamp (4500.0, true), juce::String ("75.00.000"));  // the minutes keep counting without the hours
+
+            expect (! useCompactTime (29.0));
+            expect (useCompactTime (defaultPixelsPerSecond));   // 100% and more is zoomed in
+            expect (useCompactTime (maxPixelsPerSecond));
         }
 
         beginTest ("fit zooms to the range");
@@ -1894,6 +1911,15 @@ struct ClipEditTests : public juce::UnitTest
             expect (p.file == c.file);
 
             expectEquals ((int) pastedClip (c, -50).timelineStart, 0);
+
+            // A copy of a locked clip is not locked (paste, duplicate and the Ctrl-drag copy all start from this).
+            c.locked = true;
+            expect (! pastedClip (c, 20000).locked);
+            expect (! duplicatedClip (c).locked);
+
+            auto unlocked = c;
+            unlocked.locked = false;
+            expect (c != unlocked);   // locking is a change of the clip, so Undo and the changed-song mark see it
         }
 
         beginTest ("duplicate lands directly after the clip");
@@ -5565,6 +5591,331 @@ static SongTemplateTests songTemplateTests;
 static DeviceProfileTests deviceProfileTests;
 static TempoTests tempoTests;
 static ViewMathTests viewMathTests;
+
+struct MixdownTests : public juce::UnitTest
+{
+    MixdownTests() : juce::UnitTest ("Mixdown", "ts9") {}
+
+    static void writeConstant (const juce::File& f, float value, int numSamples, int rate = 48000)
+    {
+        WavWriter w;
+        w.open (f, rate, 2);
+        std::vector<float> samples ((size_t) numSamples, value);
+        const float* planar[2] = { samples.data(), samples.data() };
+        w.write (planar, numSamples);
+        w.close();
+    }
+
+    static juce::AudioBuffer<float> readAll (const juce::File& f, int& channels, juce::int64& length, double& rate, int& bits)
+    {
+        juce::AudioFormatManager formats;
+        formats.registerFormat (new juce::WavAudioFormat(), true);
+        std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (f));
+        juce::AudioBuffer<float> buffer;
+        channels = 0; length = 0; rate = 0.0; bits = 0;
+
+        if (reader == nullptr)
+            return buffer;
+
+        channels = (int) reader->numChannels;
+        length = reader->lengthInSamples;
+        rate = reader->sampleRate;
+        bits = (int) reader->bitsPerSample;
+        buffer.setSize (channels, (int) length);
+        reader->read (&buffer, 0, (int) length, 0, true, true);
+        return buffer;
+    }
+
+    static Clip makeClip (const juce::File& f, int length)
+    {
+        Clip c;
+        c.file = f;
+        c.timelineStart = 0;
+        c.length = length;
+        c.sourceLength = length;
+        c.numChannels = 2;
+        return c;
+    }
+
+    void runTest() override
+    {
+        auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                       .getChildFile ("ts9_mixdown_" + juce::String (juce::Random::getSystemRandom().nextInt (1000000)));
+        dir.createDirectory();
+
+        const auto constant = dir.getChildFile ("const.wav");
+        writeConstant (constant, 0.5f, 48000);
+
+        beginTest ("the resampler keeps a sine's level and frequency and gives the right number of frames");
+        {
+            const double pi = juce::MathConstants<double>::pi;
+            const int n = 48000;
+            std::vector<float> in ((size_t) n);
+
+            for (int i = 0; i < n; ++i)
+                in[(size_t) i] = (float) (0.8 * std::sin (2.0 * pi * 1000.0 * i / 48000.0));
+
+            const float* planar[2] = { in.data(), in.data() };
+
+            for (double target : { 44100.0, 96000.0 })
+            {
+                mixdown::Resampler r (48000.0, target, 2);
+                expect (r.isValid() && ! r.isPassThrough());
+                std::vector<float> out[2];
+
+                for (int pos = 0; pos < n; pos += 1000)    // streamed in pieces
+                {
+                    const float* piece[2] = { planar[0] + pos, planar[1] + pos };
+                    r.process (piece, juce::jmin (1000, n - pos), out);
+                }
+
+                r.finish (out);
+                expectEquals ((int) out[0].size(), (int) std::lround (target));
+                expectEquals ((int) out[1].size(), (int) std::lround (target));
+
+                double worst = 0.0;
+
+                for (int i = 2000; i < (int) out[0].size() - 2000; ++i)
+                {
+                    const double expected = 0.8 * std::sin (2.0 * pi * 1000.0 * i / target);
+                    worst = juce::jmax (worst, std::abs (expected - (double) out[0][(size_t) i]));
+                }
+
+                expect (worst < 0.002, "resampling error " + juce::String (worst));
+            }
+
+            mixdown::Resampler same (48000.0, 48000.0, 2);
+            expect (same.isValid() && same.isPassThrough());
+            mixdown::Resampler odd (44100.0, 44099.0, 2);
+            expect (! odd.isValid());
+        }
+
+        beginTest ("the WAV writer writes 16 and 24-bit files that read back");
+        {
+            for (int bits : { 16, 24 })
+            {
+                const auto file = dir.getChildFile ("pcm" + juce::String (bits) + ".wav");
+                const double scale = (double) (1 << (bits - 1));
+                std::vector<juce::int32> samples { 0, 0, (juce::int32) (scale / 2), (juce::int32) (-scale / 2), (juce::int32) scale - 1, (juce::int32) -scale };
+
+                mixdown::PcmWavWriter w;
+                expect (w.open (file, 44100, 2, bits));
+                expect (w.write (samples.data(), 3));
+                expect (w.close());
+
+                int ch = 0, b = 0;
+                juce::int64 len = 0;
+                double rate = 0;
+                auto buf = readAll (file, ch, len, rate, b);
+                expectEquals (ch, 2);
+                expectEquals ((int) len, 3);
+                expectEquals (b, bits);
+                expectWithinAbsoluteError (rate, 44100.0, 0.01);
+                expectWithinAbsoluteError (buf.getSample (0, 1), 0.5f, 1.0e-4f);
+                expectWithinAbsoluteError (buf.getSample (1, 1), -0.5f, 1.0e-4f);
+                expectWithinAbsoluteError (buf.getSample (1, 2), -1.0f, 1.0e-4f);
+            }
+        }
+
+        beginTest ("an export without a strip is the Main track as it plays");
+        {
+            mixdown::Source src;
+            src.clips = { makeClip (constant, 48000) };
+            src.strip.bypassAll = true;
+
+            mixdown::Options opt;
+            opt.file = dir.getChildFile ("out/plain.wav");
+            opt.start = 0;
+            opt.end = 48000;
+            opt.bitDepth = 24;
+
+            std::atomic<double> progress { 0.0 };
+            const auto res = mixdown::renderMainMix (src, opt, &progress);
+            expect (res.ok, res.error);
+            expect (progress.load() == 1.0);
+            expectEquals ((int) res.framesWritten, 48000);
+            expectWithinAbsoluteError (res.peakDb, -6.0206, 0.01);
+            expectEquals ((int) res.clippedSamples, 0);
+
+            int ch = 0, b = 0;
+            juce::int64 len = 0;
+            double rate = 0;
+            auto buf = readAll (opt.file, ch, len, rate, b);
+            expectEquals (ch, 2);
+            expectEquals ((int) len, 48000);
+            expectEquals (b, 24);
+            expectWithinAbsoluteError (buf.getSample (0, 24000), 0.5f, 1.0e-6f);
+            expectWithinAbsoluteError (buf.getSample (1, 100), 0.5f, 1.0e-6f);
+
+            // A second export replaces the file.
+            const auto again = mixdown::renderMainMix (src, opt);
+            expect (again.ok, again.error);
+        }
+
+        beginTest ("the Main channel strip is applied, and left out when its switch is off");
+        {
+            mixdown::Source src;
+            src.clips = { makeClip (constant, 48000) };
+            src.strip.enabled[(size_t) StripModule::tapeSaturation] = false;
+            src.strip.clipGainDb = 6.0206f;
+
+            mixdown::Options opt;
+            opt.file = dir.getChildFile ("strip.wav");
+            opt.start = 0;
+            opt.end = 48000;
+
+            const auto res = mixdown::renderMainMix (src, opt);
+            expect (res.ok, res.error);
+            int ch = 0, b = 0;
+            juce::int64 len = 0;
+            double rate = 0;
+            auto buf = readAll (opt.file, ch, len, rate, b);
+            expectWithinAbsoluteError (buf.getSample (0, 30000), 1.0f, 1.0e-3f);
+
+            src.strip.bypassAll = true;
+            const auto off = mixdown::renderMainMix (src, opt);
+            expect (off.ok, off.error);
+            buf = readAll (opt.file, ch, len, rate, b);
+            expectWithinAbsoluteError (buf.getSample (0, 30000), 0.5f, 1.0e-6f);
+        }
+
+        beginTest ("a part of the song, 16 bits with dither, and another sample rate");
+        {
+            mixdown::Source src;
+            src.clips = { makeClip (constant, 48000) };
+            src.strip.bypassAll = true;
+
+            mixdown::Options opt;
+            opt.file = dir.getChildFile ("part.wav");
+            opt.start = 12000;
+            opt.end = 36000;
+            opt.bitDepth = 16;
+            opt.dither = true;
+            opt.outputRate = 44100.0;
+
+            const auto res = mixdown::renderMainMix (src, opt);
+            expect (res.ok, res.error);
+            expectEquals ((int) res.framesWritten, 22050);
+
+            int ch = 0, b = 0;
+            juce::int64 len = 0;
+            double rate = 0;
+            auto buf = readAll (opt.file, ch, len, rate, b);
+            expectEquals ((int) len, 22050);
+            expectEquals (b, 16);
+            expectWithinAbsoluteError (rate, 44100.0, 0.01);
+
+            double worst = 0.0;
+            for (int i = 3000; i < 19000; ++i)
+                worst = juce::jmax (worst, (double) std::abs (buf.getSample (0, i) - 0.5f));
+
+            expect (worst < 3.0 / 32768.0, "16-bit error " + juce::String (worst));
+        }
+
+        beginTest ("a cancelled export writes nothing, and a missing file is reported as silence");
+        {
+            mixdown::Source src;
+            src.clips = { makeClip (constant, 48000) };
+            mixdown::Options opt;
+            opt.file = dir.getChildFile ("cancelled.wav");
+            opt.start = 0;
+            opt.end = 48000;
+
+            std::atomic<bool> cancel { true };
+            const auto res = mixdown::renderMainMix (src, opt, nullptr, &cancel);
+            expect (! res.ok && res.cancelled);
+            expect (! opt.file.existsAsFile());
+
+            src.clips = { makeClip (dir.getChildFile ("nothing-here.wav"), 4800) };
+            opt.end = 4800;
+            const auto missing = mixdown::renderMainMix (src, opt);
+            expect (missing.ok);
+            expectEquals (missing.missingClips, 1);
+            expect (missing.peakDb < -199.0);
+        }
+
+        beginTest ("the job renders on its own thread");
+        {
+            mixdown::Source src;
+            src.clips = { makeClip (constant, 48000) };
+            src.strip.bypassAll = true;
+            mixdown::Options opt;
+            opt.file = dir.getChildFile ("job.wav");
+            opt.start = 0;
+            opt.end = 48000;
+
+            mixdown::Job job (src, opt);
+            job.start();
+
+            for (int i = 0; i < 500 && ! job.isFinished(); ++i)
+                juce::Thread::sleep (10);
+
+            expect (job.isFinished());
+            expect (job.getResult().ok, job.getResult().error);
+        }
+
+        beginTest ("the Main track check, the range and the strip status");
+        {
+            TrackInfo t;
+            const auto empty = mixdown::checkMainTrack (t);
+            expect (! empty.ok && empty.error.isNotEmpty());
+
+            Take take;
+            take.number = 1;
+            t.takes.push_back (take);
+            const auto onlyTakes = mixdown::checkMainTrack (t);
+            expect (! onlyTakes.ok && onlyTakes.error.contains ("Use Take"));
+
+            t.clips = { makeClip (dir.getChildFile ("gone.wav"), 1000) };
+            expect (! mixdown::checkMainTrack (t).ok);
+
+            auto second = makeClip (constant, 48000);
+            second.timelineStart = 1000;
+            t.clips.push_back (second);
+            const auto check = mixdown::checkMainTrack (t);
+            expect (check.ok);
+            expectEquals (check.missingFiles, 1);
+            expectEquals (check.warnings.size(), 1);
+            expectEquals ((int) check.firstSample, 1000);
+            expectEquals ((int) check.lastSample, 49000);
+
+            auto range = mixdown::resolveRange (0, -1, check);
+            expect (range.valid && range.hasStartFlag && ! range.hasEndFlag);   // START always exists (0:00 by default)
+            expectEquals ((int) range.end, 49000);
+
+            range = mixdown::resolveRange (2000, 30000, check);
+            expect (range.valid && range.hasStartFlag && range.hasEndFlag);
+            expect (! mixdown::resolveRange (60000, -1, check).valid);
+            expect (! mixdown::resolveRange (0, 500, check).valid);
+
+            ChannelStripSettings strip;
+            auto status = mixdown::describeStrip (strip);
+            expect (status.enabled && status.activeModules.contains ("Tape Saturation"));
+            strip.bypassAll = true;
+            status = mixdown::describeStrip (strip);
+            expect (! status.enabled && status.summary.startsWith ("DISABLED"));
+        }
+
+        beginTest ("the export options are kept and limited");
+        {
+            AppSettings s (dir.getChildFile ("settings.xml"));
+            expectEquals (s.getExportSampleRate(), 0);
+            expectEquals (s.getExportBitDepth(), 24);
+            expect (! s.getExportRealtime() && s.getExportDither());
+            s.setExportSampleRate (44100);
+            s.setExportSampleRate (12345);
+            s.setExportBitDepth (16);
+            s.setExportBitDepth (20);
+            expectEquals (s.getExportSampleRate(), 44100);
+            expectEquals (s.getExportBitDepth(), 16);
+            expect (apppaths::getExportFolder().getFileName() == "Export");
+        }
+
+        dir.deleteRecursively();
+    }
+};
+
+static MixdownTests mixdownTests;
 static ProjectTests projectTests;
 static StripAndTransportTests stripAndTransportTests;
 static TapeSaturationTests tapeSaturationTests;

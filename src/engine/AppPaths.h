@@ -9,7 +9,8 @@ namespace ts9
     Documents/Aravel/
         Song/<Name>/<Name>.aravel    one folder per song (see projectfile)
         Presets/<Name>.preset       channel strip presets (JSON text, see project/StripPreset.h)
-        Templates/<Name>.template   song templates: channel strip settings and names of all tracks (project/SongTemplate.h) */
+        Templates/<Name>.template   song templates: channel strip settings and names of all tracks (project/SongTemplate.h)
+        Export/<Name>.wav           the suggested folder of File > Export Main Mix (the user may pick any other) */
 namespace apppaths
 {
 inline constexpr const char* productName = "Aravel";
@@ -39,6 +40,9 @@ juce::File getPresetsFolder();
 /** <Documents>/Aravel/Templates : the song templates, one <Name>.template file each (the folder is created when the
     first template is saved). */
 juce::File getTemplatesFolder();
+
+/** <Documents>/Aravel/Export : where File > Export Main Mix suggests to save (the folder is created by the export). */
+juce::File getExportFolder();
 
 /** <Documents>/Aravel/Song/Untitled : the song the app starts with when there is no earlier one. Saving it under
     another name moves it, so no unnamed folders are left behind. */

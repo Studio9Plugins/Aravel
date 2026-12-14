@@ -183,6 +183,9 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* inputCha
                                                     int numSamples,
                                                     const juce::AudioIODeviceCallbackContext&)
 {
+    // Denormal numbers (the tails of filters and envelopes) are very slow on many CPUs: flush them for this callback.
+    juce::ScopedNoDenormals noDenormals;
+
     for (int ch = 0; ch < numOutputChannels; ++ch)
         if (outputChannelData[ch] != nullptr)
             juce::FloatVectorOperations::clear (outputChannelData[ch], numSamples);

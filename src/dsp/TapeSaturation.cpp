@@ -38,6 +38,18 @@ inline double antiderivative (double u) noexcept { return logCosh (u + bias) - b
 
 inline double flush (double v) noexcept          { return std::abs (v) < 1.0e-18 ? 0.0 : v; }
 
+// Low-level fast path. Below `lowLevel` (the driven signal, |u|) the waveshaper and its antiderivative are a 4th-order
+// Taylor series around 0 (error below 1e-9 up to 0.02), which is much cheaper than exp / log1p / tanh. Quiet material and
+// the noise floor of an idle input (monitoring runs the strip on every track) stay on this path.
+constexpr double lowLevel = 0.02;
+const double taylor1 = 1.0 - biasTanh * biasTanh;
+const double taylor2 = -biasTanh * taylor1;
+const double taylor3 = -taylor1 * (1.0 - 3.0 * biasTanh * biasTanh) / 3.0;
+const double taylor4 = biasTanh * taylor1 * (2.0 - 3.0 * biasTanh * biasTanh) / 3.0;
+
+inline double shapeLow (double u) noexcept          { return u * (taylor1 + u * (taylor2 + u * (taylor3 + u * taylor4))); }
+inline double antiderivativeLow (double u) noexcept { return u * u * (taylor1 / 2.0 + u * (taylor2 / 3.0 + u * (taylor3 / 4.0 + u * taylor4 / 5.0))); }
+
 double toneCoefficient (float tone, double sampleRate) noexcept
 {
     if (tone >= toneOpenAbove)
@@ -104,6 +116,9 @@ void TapeSaturation::process (float* const* channels, int numChannels, int numSa
 {
     const int nch = std::min (numChannels, maxChannels);
 
+    double scaleGain = currentGain;
+    double outputScale = 1.0 / (scaleGain * smallSignalSlope);
+
     for (int i = 0; i < numSamples; ++i)
     {
         // Smoothed parameters, shared by the channels.
@@ -113,7 +128,11 @@ void TapeSaturation::process (float* const* channels, int numChannels, int numSa
         if (std::abs (targetGain - currentGain) < 1.0e-7)       currentGain = targetGain;
         if (std::abs (targetToneCoef - currentToneCoef) < 1.0e-7) currentToneCoef = targetToneCoef;
 
-        const double outputScale = 1.0 / (currentGain * smallSignalSlope);
+        if (currentGain != scaleGain)    // the division only when the drive is moving
+        {
+            scaleGain = currentGain;
+            outputScale = 1.0 / (scaleGain * smallSignalSlope);
+        }
 
         for (int c = 0; c < nch; ++c)
         {
@@ -125,10 +144,20 @@ void TapeSaturation::process (float* const* channels, int numChannels, int numSa
             if (! (std::abs (u) < 1.0e6))   // NaN or infinity must not poison the filter memory
                 u = 0.0;
 
-            const double F = antiderivative (u);
             const double du = u - s.uPrev;
-            const double shaped = std::abs (du) > adaaThreshold ? (F - s.FPrev) / du
-                                                                : shape (0.5 * (u + s.uPrev));
+            double F, shaped;
+
+            if (std::abs (u) < lowLevel && std::abs (s.uPrev) < lowLevel)    // quiet: the cheap series
+            {
+                F = antiderivativeLow (u);
+                shaped = std::abs (du) > adaaThreshold ? (F - s.FPrev) / du : shapeLow (0.5 * (u + s.uPrev));
+            }
+            else
+            {
+                F = antiderivative (u);
+                shaped = std::abs (du) > adaaThreshold ? (F - s.FPrev) / du : shape (0.5 * (u + s.uPrev));
+            }
+
             s.uPrev = u;
             s.FPrev = F;
 

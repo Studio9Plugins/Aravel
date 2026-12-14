@@ -27,6 +27,7 @@ Clip pastedClip (const Clip& source, juce::int64 position)
 {
     Clip result = source;
     result.timelineStart = juce::jmax ((juce::int64) 0, position);
+    result.locked = false;   // a copy of a locked clip is not locked
     return result;
 }
 

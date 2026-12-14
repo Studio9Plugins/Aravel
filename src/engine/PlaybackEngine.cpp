@@ -321,13 +321,28 @@ void PlaybackEngine::process (const float* const* inputs, int numInputChannels,
             const bool useInput = ins[0] != nullptr && (monTarget > 0.0f || t.monGain > 0.0f);
             float gp = t.playGain, gm = t.monGain;
 
-            for (int i = 0; i < n; ++i)
+            if (gp == playTarget && gm == monTarget)
             {
-                gp += juce::jlimit (-step, step, playTarget - gp);
-                gm += juce::jlimit (-step, step, monTarget - gm);
-
+                // Settled (the usual state): no ramp, so whole-block vector operations give the same result as the loop below.
                 for (int c = 0; c < nch; ++c)
-                    data[c][i] = data[c][i] * gp + (useInput && ins[c] != nullptr ? ins[c][done + i] * gm : 0.0f);
+                {
+                    if (gp != 1.0f)
+                        juce::FloatVectorOperations::multiply (data[c], gp, n);
+
+                    if (useInput && ins[c] != nullptr && gm != 0.0f)
+                        juce::FloatVectorOperations::addWithMultiply (data[c], ins[c] + done, gm, n);
+                }
+            }
+            else
+            {
+                for (int i = 0; i < n; ++i)
+                {
+                    gp += juce::jlimit (-step, step, playTarget - gp);
+                    gm += juce::jlimit (-step, step, monTarget - gm);
+
+                    for (int c = 0; c < nch; ++c)
+                        data[c][i] = data[c][i] * gp + (useInput && ins[c] != nullptr ? ins[c][done + i] * gm : 0.0f);
+                }
             }
 
             t.playGain = gp;

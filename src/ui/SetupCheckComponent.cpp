@@ -11,7 +11,7 @@ SetupCheckComponent::SetupCheckComponent (AudioEngine& e, std::function<void (do
         if (haveReport)
             juce::SystemClipboard::copyTextToClipboard (setupcheck::reportToText (report));
     };
-    runButton.onClick = [this] { runAgain(); };
+    runButton.onClick = [this] { confirmThenRun(); };
 
     copyButton.setEnabled (false);
     runButton.setEnabled (false);
@@ -19,14 +19,56 @@ SetupCheckComponent::SetupCheckComponent (AudioEngine& e, std::function<void (do
     addAndMakeVisible (runButton);
 
     setSize (680, 600);
-    runAgain();
     startTimerHz (10);
+
+    // The test sends loud pings: ask first (once the window is on screen).
+    juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<SetupCheckComponent> (this)]
+    {
+        if (safe != nullptr)
+            safe->confirmThenRun();
+    });
 }
 
 SetupCheckComponent::~SetupCheckComponent()
 {
     stopTimer();
     runner.cancel();   // the destructor of the runner waits for the worker thread
+}
+
+void SetupCheckComponent::confirmThenRun()
+{
+    if (confirming || runner.isRunning())
+        return;
+
+    confirming = true;
+
+    auto* window = new juce::AlertWindow ("Before the audio test",
+        "Make sure you have followed the Quick Start Guide steps to set up the mixer for audio routing tests.\n\n"
+        "A loud ping noise is sent to all channels. If the mixer is not set up correctly, it may damage your speakers "
+        "or your hearing!",
+        juce::MessageBoxIconType::WarningIcon);
+    window->addButton ("Ready", 1, juce::KeyPress (juce::KeyPress::returnKey));
+    window->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+
+    window->enterModalState (true,
+        juce::ModalCallbackFunction::create ([safe = juce::Component::SafePointer<SetupCheckComponent> (this)] (int result)
+        {
+            if (safe == nullptr)
+                return;
+
+            safe->confirming = false;
+
+            if (result == 1)
+            {
+                safe->runAgain();
+            }
+            else
+            {
+                safe->runButton.setEnabled (true);   // nothing was sent; Run again asks again
+                safe->repaint();
+            }
+        }),
+        true);
 }
 
 void SetupCheckComponent::runAgain()

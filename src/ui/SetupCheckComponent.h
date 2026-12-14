@@ -21,6 +21,7 @@ public:
 private:
     void timerCallback() override;
     void runAgain();
+    void confirmThenRun();   // the warning about the loud pings, then runAgain()
 
     SetupCheckRunner runner;
     std::function<void (double)> onLatency;
@@ -29,6 +30,7 @@ private:
     DeviceInfo deviceInfo;
     bool haveReport = false;
     bool cancelledOrFailed = false;
+    bool confirming = false;
 
     juce::TextButton copyButton { "Copy report" }, runButton { "Run again" };
 };

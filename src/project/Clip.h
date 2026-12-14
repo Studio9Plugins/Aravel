@@ -16,6 +16,7 @@ struct Clip
     juce::int64 fadeInSamples  = 0;  // linear fade at the start (or the crossfade, if longer, over a clip underneath)
     juce::int64 fadeOutSamples = 0;  // linear fade at the end
     int numChannels           = 1;   // 1 = mono file, 2 = stereo file (stereo tracks arrive in 0.0.11)
+    bool locked               = false;   // a locked clip cannot be moved, trimmed, faded, split, merged or deleted
 
     juce::int64 timelineEnd() const noexcept   { return timelineStart + length; }
 
@@ -24,7 +25,7 @@ struct Clip
         return file == other.file && timelineStart == other.timelineStart && sourceOffset == other.sourceOffset
             && length == other.length && sourceLength == other.sourceLength
             && fadeInSamples == other.fadeInSamples && fadeOutSamples == other.fadeOutSamples
-            && numChannels == other.numChannels;
+            && numChannels == other.numChannels && locked == other.locked;
     }
 
     bool operator!= (const Clip& other) const   { return ! (*this == other); }

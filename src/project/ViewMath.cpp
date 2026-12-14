@@ -1,4 +1,5 @@
 #include "project/ViewMath.h"
+#include <cmath>
 
 namespace ts9::viewmath
 {
@@ -43,6 +44,26 @@ int beatDivisions (double secondsPerBeat, double pixelsPerSecond, double minSpac
         return 2;
 
     return 1;
+}
+
+bool useCompactTime (double pixelsPerSecond) noexcept
+{
+    return pixelsPerSecond >= defaultPixelsPerSecond;
+}
+
+juce::String formatTimestamp (double seconds, bool compact)
+{
+    const double safe = juce::jmax (0.0, seconds);
+    const auto total = (juce::int64) std::floor (safe + 1.0e-6);
+    const auto secs = (int) (total % 60);
+
+    if (compact)
+    {
+        const auto millis = (int) juce::jlimit ((juce::int64) 0, (juce::int64) 999, (juce::int64) std::floor ((safe - (double) total) * 1000.0 + 1.0e-6));
+        return juce::String::formatted ("%02d.%02d.%03d", (int) (total / 60), secs, millis);
+    }
+
+    return juce::String::formatted ("%02d:%02d.%02d", (int) (total / 3600), (int) ((total / 60) % 60), secs);
 }
 
 double fitZoom (double startSeconds, double endSeconds, double laneWidthPixels) noexcept

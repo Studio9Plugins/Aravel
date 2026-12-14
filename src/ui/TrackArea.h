@@ -37,6 +37,12 @@ public:
     /** A take was deleted. */
     TakesChangedCallback onTakesChanged;
 
+    /** A clip was dragged onto another track: from, to, clip index, new start (samples), copy (Ctrl) or move. */
+    std::function<void (int, int, int, juce::int64, bool)> onClipDroppedOnTrack;
+
+    /** A message for the info line (a lock stopped an edit, a take was renamed ...). */
+    std::function<void (const juce::String&)> onStatusMessage;
+
     /** Call after the device profile (and so the track count) changes. */
     void rebuild();
 
@@ -153,6 +159,8 @@ private:
         std::function<void (int, int)> onClipSelected;
         ClipsChangedCallback onClipsChanged;
         TakesChangedCallback onTakesChanged;
+        std::function<void (int, int, int, juce::int64, bool)> onClipDroppedOnTrack;
+        std::function<void (const juce::String&)> onStatusMessage;
 
         void rebuild();
         void refreshRows();

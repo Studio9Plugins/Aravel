@@ -1,4 +1,5 @@
 #include "ui/TrackRow.h"
+#include <algorithm>
 #include "project/ClipEdit.h"
 #include "project/ClipFade.h"
 #include "project/ViewMath.h"
@@ -19,6 +20,21 @@ TrackRow::TrackRow (Project& p, const ViewSettings& v, int activeIndex)
     nameLabel.onTextChange = [this] { track().name = nameLabel.getText(); };
     addAndMakeVisible (nameLabel);
     nameLabel.addMouseListener (this, false);   // a click on the name selects the track too
+
+    // The name editor of a take (shown over the take's name by a double click).
+    takeNameEditor.setMultiLine (false);
+    takeNameEditor.setReturnKeyStartsNewLine (false);
+    takeNameEditor.setSelectAllWhenFocused (true);
+    takeNameEditor.setFont (juce::Font (juce::FontOptions (11.0f)));
+    takeNameEditor.setInputRestrictions (40);
+    takeNameEditor.setColour (juce::TextEditor::backgroundColourId, colours::takeHeader.darker (0.5f));
+    takeNameEditor.setColour (juce::TextEditor::textColourId, colours::text);
+    takeNameEditor.setColour (juce::TextEditor::outlineColourId, colours::accent);
+    takeNameEditor.setColour (juce::TextEditor::focusedOutlineColourId, colours::accent);
+    takeNameEditor.onReturnKey = [this] { finishRenameTake (true); };
+    takeNameEditor.onEscapeKey = [this] { finishRenameTake (false); };
+    takeNameEditor.onFocusLost = [this] { finishRenameTake (true); };
+    addChildComponent (takeNameEditor);
 
     auto setupToggle = [this] (juce::TextButton& b, juce::Colour onColour, bool& flag)
     {
@@ -167,6 +183,8 @@ juce::int64 TrackRow::samplesAtX (int x) const
 
 void TrackRow::refreshTakes()
 {
+    finishRenameTake (false);   // the lanes may have changed
+
     auto& t = track();
     const int count = (int) t.takes.size();
 
@@ -235,6 +253,13 @@ void TrackRow::paint (juce::Graphics& g)
 
     g.setColour (selected ? colours::headerSelected : colours::headerBg);
     g.fillRect (header);
+
+    if (selected)   // an orange bar at the left edge of the selected track
+    {
+        g.setColour (colours::accent);
+        g.fillRect (header.withWidth (4));
+    }
+
     g.setColour (colours::border);
     g.drawVerticalLine (header.getRight() - 1, 0.0f, (float) getHeight());
 
@@ -452,7 +477,8 @@ void TrackRow::drawClip (juce::Graphics& g, const Clip& clip, const WaveformPeak
     const juce::Rectangle<int> r (x0, lane.getY() + 3, juce::jmax (2, x1 - x0), lane.getHeight() - 7);
 
     g.setColour (isRecording ? colours::record.withAlpha (0.30f)
-                             : (isSelected ? colours::clipSelected : colours::clip));
+                             : (clip.locked ? (isSelected ? colours::clipLockedSelected : colours::clipLocked)
+                                            : (isSelected ? colours::clipSelected : colours::clip)));
     g.fillRect (r);
 
     // Waveform: one min/max line per pixel column.
@@ -545,10 +571,10 @@ void TrackRow::drawClip (juce::Graphics& g, const Clip& clip, const WaveformPeak
     }
 
     g.setColour (isRecording ? colours::record
-                             : (isSelected ? colours::clipBorderSelected : colours::clipBorder));
+                             : (isSelected ? colours::clipBorderSelected : (clip.locked ? colours::clipBorderLocked : colours::clipBorder)));
     g.drawRect (r, isSelected ? 2 : 1);
 
-    if (isSelected && ! isRecording && r.getWidth() >= minTrimmableWidth)
+    if (isSelected && ! isRecording && ! clip.locked && r.getWidth() >= minTrimmableWidth)   // a locked clip has no fade handles
     {
         g.setColour (colours::accent);
         g.fillRect ((float) (r.getX() + fadeInPx) - (float) fadeHandleSize * 0.5f, top + 1.0f,
@@ -688,7 +714,7 @@ void TrackRow::mouseMove (const juce::MouseEvent& e)
     if (ci >= 0)
     {
         const auto& clip = track().clips[(size_t) ci];
-        resizeCursor = edgeAt (e.x, clip) != 0 || (isClipSelected (ci) && fadeHandleAt (e.x, e.y, clip) != 0);
+        resizeCursor = ! clip.locked && (edgeAt (e.x, clip) != 0 || (isClipSelected (ci) && fadeHandleAt (e.x, e.y, clip) != 0));
     }
 
     setMouseCursor (resizeCursor ? juce::MouseCursor::LeftRightResizeCursor : juce::MouseCursor::NormalCursor);
@@ -701,8 +727,18 @@ void TrackRow::mouseDownInTakeLane (const juce::MouseEvent& e)
     if (lane < 0)
         return;
 
-    if (e.mods.isPopupMenu() || e.x < headerWidth)
+    if (e.mods.isPopupMenu())
         return;
+
+    if (e.x < headerWidth)   // the take's header: a double click on its name edits the name
+    {
+        const int laneY = mainLaneHeight() + lane * takeLaneHeight;
+
+        if (e.getNumberOfClicks() >= 2 && e.x >= takeIndent && e.y < laneY + 21)   // above the Use / Delete buttons
+            beginRenameTake (lane);
+
+        return;
+    }
 
     const auto& takeClip = track().takes[(size_t) lane].clip;
 
@@ -723,16 +759,62 @@ void TrackRow::compFromTake (int takeIndex, juce::int64 from, juce::int64 to)
     if (! juce::isPositiveAndBelow (takeIndex, (int) t.takes.size()))
         return;
 
-    Clip segment;
+    // Locked clips are left alone: the take is comped over the rest of the range only.
+    using Range = std::pair<juce::int64, juce::int64>;
+    std::vector<Range> ranges { { from, to } };
+    bool skippedLocked = false;
 
-    if (! takeSegment (t.takes[(size_t) takeIndex].clip, from, to, segment))
-        return;
+    for (const auto& c : t.clips)
+    {
+        if (! c.locked)
+            continue;
 
+        std::vector<Range> next;
+
+        for (const auto& r : ranges)
+        {
+            if (c.timelineEnd() <= r.first || c.timelineStart >= r.second)
+            {
+                next.push_back (r);
+                continue;
+            }
+
+            skippedLocked = true;
+
+            if (c.timelineStart > r.first)
+                next.push_back ({ r.first, c.timelineStart });
+
+            if (c.timelineEnd() < r.second)
+                next.push_back ({ c.timelineEnd(), r.second });
+        }
+
+        ranges = std::move (next);
+    }
+
+    const auto& take = t.takes[(size_t) takeIndex];
     const auto before = t.clips;
-    t.clips = insertCompSegment (t.clips, segment, minCrossfadeSamples (view.sampleRate));
+    auto comped = t.clips;
+    bool anyComped = false;
+
+    for (const auto& r : ranges)
+    {
+        Clip segment;
+
+        if (! takeSegment (take.clip, r.first, r.second, segment))
+            continue;
+
+        comped = insertCompSegment (comped, segment, minCrossfadeSamples (view.sampleRate));
+        anyComped = true;
+    }
+
+    t.clips = comped;
 
     if (t.clips != before && onClipsChanged != nullptr)
-        onClipsChanged (index, before, "Comp from " + t.takes[(size_t) takeIndex].name);
+        onClipsChanged (index, before, "Comp from " + take.name);
+
+    if (skippedLocked && onStatusMessage != nullptr)
+        onStatusMessage (anyComped ? "Comped from " + take.name + ": the locked clip was left as it is"
+                                   : "Nothing comped: the range is covered by locked clips");
 
     repaint();
 }
@@ -755,11 +837,28 @@ void TrackRow::deleteTake (int takeIndex)
     if (! juce::isPositiveAndBelow (takeIndex, (int) t.takes.size()))
         return;
 
+    const auto takeFile = t.takes[(size_t) takeIndex].clip.file;
+
+    for (const auto& c : t.clips)   // its clips go with it, so a locked one stops the delete
+    {
+        if (c.file == takeFile && c.locked)
+        {
+            if (onStatusMessage != nullptr)
+                onStatusMessage ("Cannot delete " + t.takes[(size_t) takeIndex].name
+                                 + ": its clip is locked (right-click the clip, then Unlock clip)");
+            return;
+        }
+    }
+
     const auto clipsBefore = t.clips;
     const auto takesBefore = t.takes;
     const auto name = "Delete " + t.takes[(size_t) takeIndex].name;
 
-    t.takes.erase (t.takes.begin() + takeIndex);   // the comp clips that came from it keep playing
+    t.takes.erase (t.takes.begin() + takeIndex);
+
+    // The clips of the track that play this take's audio go with it, so clips do not pile up on the track.
+    t.clips.erase (std::remove_if (t.clips.begin(), t.clips.end(), [&takeFile] (const Clip& c) { return c.file == takeFile; }),
+                   t.clips.end());
 
     if (onTakesChanged != nullptr)
         onTakesChanged (index, clipsBefore, takesBefore, name);
@@ -779,20 +878,23 @@ void TrackRow::showFadeMenu (int clipIndex)
     };
 
     const auto& clip = track().clips[(size_t) clipIndex];
+    const bool locked = clip.locked;
 
     juce::PopupMenu fadeInMenu, fadeOutMenu, menu;
 
     for (int i = 0; i < numLengths; ++i)
     {
         const auto samples = (juce::int64) std::llround (lengthsMs[i] * 0.001 * view.sampleRate);
-        fadeInMenu.addItem (100 + i, label (lengthsMs[i]), true, clip.fadeInSamples == samples);
-        fadeOutMenu.addItem (200 + i, label (lengthsMs[i]), true, clip.fadeOutSamples == samples);
+        fadeInMenu.addItem (100 + i, label (lengthsMs[i]), ! locked, clip.fadeInSamples == samples);
+        fadeOutMenu.addItem (200 + i, label (lengthsMs[i]), ! locked, clip.fadeOutSamples == samples);
     }
 
-    menu.addSubMenu ("Fade in", fadeInMenu);
-    menu.addSubMenu ("Fade out", fadeOutMenu);
+    menu.addItem (400, locked ? "Unlock clip" : "Lock clip");
     menu.addSeparator();
-    menu.addItem (300, "Clear fades", clip.fadeInSamples > 0 || clip.fadeOutSamples > 0);
+    menu.addSubMenu ("Fade in", fadeInMenu, ! locked);
+    menu.addSubMenu ("Fade out", fadeOutMenu, ! locked);
+    menu.addSeparator();
+    menu.addItem (300, "Clear fades", ! locked && (clip.fadeInSamples > 0 || clip.fadeOutSamples > 0));
 
     menu.showMenuAsync (juce::PopupMenu::Options(),
                         [safeThis = juce::Component::SafePointer<TrackRow> (this), clipIndex, sampleRate = view.sampleRate] (int result)
@@ -808,7 +910,13 @@ void TrackRow::showFadeMenu (int clipIndex)
         const auto before = clips;
         auto& target = clips[(size_t) clipIndex];
 
-        if (result >= 100 && result < 100 + numLengths)
+        const bool wasLocked = target.locked;
+
+        if (result == 400)
+            target.locked = ! target.locked;
+        else if (wasLocked)
+            return;   // a locked clip's fades cannot change
+        else if (result >= 100 && result < 100 + numLengths)
             target = withFadeIn (target, (juce::int64) std::llround (lengthsMs[result - 100] * 0.001 * sampleRate));
         else if (result >= 200 && result < 200 + numLengths)
             target = withFadeOut (target, (juce::int64) std::llround (lengthsMs[result - 200] * 0.001 * sampleRate));
@@ -816,7 +924,7 @@ void TrackRow::showFadeMenu (int clipIndex)
             target.fadeInSamples = target.fadeOutSamples = 0;
 
         if (clips != before && safeThis->onClipsChanged != nullptr)
-            safeThis->onClipsChanged (safeThis->index, before, "Set fade");
+            safeThis->onClipsChanged (safeThis->index, before, result == 400 ? (wasLocked ? "Unlock clip" : "Lock clip") : "Set fade");
 
         safeThis->repaint();
     });
@@ -861,7 +969,7 @@ void TrackRow::mouseDown (const juce::MouseEvent& e)
         dragOriginal = track().clips[(size_t) dragClip];
 
         // The fade handles only work on the selected clip, so a click near a corner of another clip just selects it.
-        const int handle = isClipSelected (dragClip) ? fadeHandleAt (e.x, e.y, dragOriginal) : 0;
+        const int handle = isClipSelected (dragClip) && ! dragOriginal.locked ? fadeHandleAt (e.x, e.y, dragOriginal) : 0;
 
         if (handle != 0)
         {
@@ -871,6 +979,13 @@ void TrackRow::mouseDown (const juce::MouseEvent& e)
         {
             const int edge = edgeAt (e.x, dragOriginal);
             dragMode = edge < 0 ? DragMode::trimStart : (edge > 0 ? DragMode::trimEnd : DragMode::move);
+        }
+
+        // A locked clip is never trimmed, faded or moved. It can still be dragged onto another track, as a copy (Ctrl).
+        if (dragOriginal.locked)
+        {
+            dragMode = DragMode::move;
+            dragNewStart = dragOriginal.timelineStart;
         }
     }
 
@@ -906,9 +1021,32 @@ void TrackRow::mouseDrag (const juce::MouseEvent& e)
     switch (dragMode)
     {
         case DragMode::move:
-            clip.timelineStart = movedClipStart (dragOriginal.timelineStart, deltaSeconds, view.sampleRate,
-                                                 project.tempo, view.snap);
+        {
+            const auto start = movedClipStart (dragOriginal.timelineStart, deltaSeconds, view.sampleRate,
+                                               project.tempo, view.snap);
+
+            if (dragOriginal.locked)
+                dragNewStart = start;   // the clip stays: only a copy could land there
+            else
+                clip.timelineStart = start;
+
+            // Dragged up or down onto another track: it is highlighted, and dropping the clip there moves it
+            // (Ctrl: copies it).
+            const int over = onTrackAtPoint != nullptr ? onTrackAtPoint (e.getPosition()) : -1;
+            const int target = over >= 0 && over != index ? over : -1;
+
+            if (target != hoverTrack)
+            {
+                hoverTrack = target;
+
+                if (onDropTargetHover != nullptr)
+                    onDropTargetHover (hoverTrack);
+            }
+
+            setMouseCursor (hoverTrack >= 0 && e.mods.isCtrlDown() ? juce::MouseCursor::CopyingCursor
+                                                                     : juce::MouseCursor::NormalCursor);
             break;
+        }
 
         case DragMode::trimStart:
             clip = trimClipStart (dragOriginal, snapToSamples (dragOriginal.timelineStart + deltaSamples,
@@ -956,6 +1094,37 @@ void TrackRow::mouseUp (const juce::MouseEvent& e)
         return;
     }
 
+    if (dragActive && dragMode == DragMode::move && hoverTrack >= 0 && onClipDroppedOnTrack != nullptr)
+    {
+        // Dropped on another track. This row gets its clips back as they were; what happens next (move or copy,
+        // the mono / stereo question, undo) is decided by the song.
+        const int from = index, to = hoverTrack, clipIndex = dragClip;
+        const auto newStart = dragOriginal.locked ? dragNewStart : track().clips[(size_t) clipIndex].timelineStart;
+        const bool copy = e.mods.isCtrlDown();
+
+        track().clips = dragBefore;
+        hoverTrack = -1;
+        dragActive = false;
+        dragClip = -1;
+        dragMode = DragMode::none;
+        setMouseCursor (juce::MouseCursor::NormalCursor);
+
+        if (onDropTargetHover != nullptr)
+            onDropTargetHover (-1);
+
+        repaint();
+        onClipDroppedOnTrack (from, to, clipIndex, newStart, copy);   // last: it may refresh the rows
+        return;
+    }
+
+    if (hoverTrack >= 0)
+    {
+        hoverTrack = -1;
+
+        if (onDropTargetHover != nullptr)
+            onDropTargetHover (-1);
+    }
+
     if (dragActive && onClipsChanged != nullptr)
     {
         const char* name = dragMode == DragMode::move ? "Move clip"
@@ -967,5 +1136,64 @@ void TrackRow::mouseUp (const juce::MouseEvent& e)
     dragActive = false;
     dragClip = -1;
     dragMode = DragMode::none;
+}
+
+void TrackRow::setDropTarget (bool isTarget)
+{
+    if (dropTarget == isTarget)
+        return;
+
+    dropTarget = isTarget;
+    repaint();
+}
+
+void TrackRow::paintOverChildren (juce::Graphics& g)
+{
+    if (! dropTarget)
+        return;
+
+    g.setColour (colours::accent.withAlpha (0.12f));
+    g.fillRect (getLocalBounds().withTrimmedLeft (headerWidth));
+    g.setColour (colours::accent);
+    g.drawRect (getLocalBounds(), 2);
+}
+
+void TrackRow::beginRenameTake (int lane)
+{
+    if (! juce::isPositiveAndBelow (lane, (int) track().takes.size()))
+        return;
+
+    finishRenameTake (false);
+    renamingTake = lane;
+
+    const int y = mainLaneHeight() + lane * takeLaneHeight;
+    takeNameEditor.setBounds (takeIndent + 8, y + 1, headerWidth - takeIndent - 16, 20);
+    takeNameEditor.setText (track().takes[(size_t) lane].name, false);
+    takeNameEditor.setVisible (true);
+    takeNameEditor.toFront (true);
+    takeNameEditor.grabKeyboardFocus();
+    takeNameEditor.selectAll();
+}
+
+void TrackRow::finishRenameTake (bool commit)
+{
+    if (renamingTake < 0)
+        return;
+
+    const int lane = renamingTake;
+    renamingTake = -1;                                  // first: hiding the editor makes it lose the focus
+    const auto text = takeNameEditor.getText().trim();
+    takeNameEditor.setVisible (false);
+
+    if (commit && text.isNotEmpty() && juce::isPositiveAndBelow (lane, (int) track().takes.size())
+        && track().takes[(size_t) lane].name != text)
+    {
+        track().takes[(size_t) lane].name = text;
+
+        if (onStatusMessage != nullptr)
+            onStatusMessage ("Take renamed to \"" + text + "\"");
+    }
+
+    repaint();
 }
 } // namespace ts9

@@ -24,6 +24,14 @@ int barStep (double secondsPerBar, double pixelsPerSecond, double minSpacingPixe
     too) or 4 (1/4 beat lines too), so that neighbouring lines are at least `minSpacingPixels` apart. */
 int beatDivisions (double secondsPerBeat, double pixelsPerSecond, double minSpacingPixels = 40.0) noexcept;
 
+/** True when the view is zoomed in far enough (at 100% or more) for the ruler time stamps to drop the hours. */
+bool useCompactTime (double pixelsPerSecond) noexcept;
+
+/** A ruler time stamp. Zoomed out: "HH:mm.ss" (hours, minutes, seconds, e.g. "01:05.30"). Compact (zoomed in):
+    "mm.ss.mmm" with milliseconds (e.g. "01.05.300"); the minutes keep counting past 59 (75 minutes is "75.00.000"), so
+    nothing is lost by dropping the hours. Negative times show as 0. */
+juce::String formatTimestamp (double seconds, bool compact);
+
 /** The zoom that fits the time from `startSeconds` to `endSeconds` into `laneWidthPixels` (with a small margin). */
 double fitZoom (double startSeconds, double endSeconds, double laneWidthPixels) noexcept;
 } // namespace ts9::viewmath

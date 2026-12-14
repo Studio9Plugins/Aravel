@@ -289,11 +289,11 @@ StripPanel::StripPanel()
 
 void StripPanel::setReductionMeters (float gateReductionDb, float compressorReductionDb, float limiterReductionDb)
 {
-    const bool limiterOn = current.enabled[(size_t) StripModule::limiter] && ! current.bypassAll;
+    const bool limiterOn = current.enabled[(size_t) StripModule::limiter] && ! isBypassed();
     limiterMeter.setReduction (limiterOn ? limiterReductionDb : 0.0f);
 
-    const bool gateOn = current.enabled[(size_t) StripModule::gateExpander] && ! current.bypassAll;
-    const bool compOn = current.enabled[(size_t) StripModule::compressor] && ! current.bypassAll;
+    const bool gateOn = current.enabled[(size_t) StripModule::gateExpander] && ! isBypassed();
+    const bool compOn = current.enabled[(size_t) StripModule::compressor] && ! isBypassed();
 
     gateMeter.setReduction (gateOn ? gateReductionDb : 0.0f);
     compMeter.setReduction (compOn ? compressorReductionDb : 0.0f);
@@ -338,7 +338,8 @@ void StripPanel::showSettings()
     for (size_t i = 0; i < moduleButtons.size(); ++i)
         moduleButtons[i]->setToggleState (current.enabled[i], juce::dontSendNotification);
 
-    channelStripButton.setToggleState (! current.bypassAll, juce::dontSendNotification);
+    channelStripButton.setToggleState (! isBypassed(), juce::dontSendNotification);
+    channelStripButton.setEnabled (! allStripsOff);   // while All Channel Strips is off, this switch is locked (it shows off)
     driveSlider.setValue (current.tapeDriveDb, juce::dontSendNotification);
     toneSlider.setValue (current.tapeTone * 100.0, juce::dontSendNotification);
     gainSlider.setValue (current.clipGainDb, juce::dontSendNotification);
@@ -364,7 +365,7 @@ void StripPanel::showSettings()
 
 void StripPanel::updateEnabledStates()
 {
-    const bool tapeOn = current.enabled[(size_t) StripModule::tapeSaturation] && ! current.bypassAll;
+    const bool tapeOn = current.enabled[(size_t) StripModule::tapeSaturation] && ! isBypassed();
 
     driveSlider.setEnabled (tapeOn);
     toneSlider.setEnabled (tapeOn);
@@ -373,7 +374,7 @@ void StripPanel::updateEnabledStates()
     driveLabel.setAlpha (tapeOn ? 1.0f : 0.5f);
     toneLabel.setAlpha (tapeOn ? 1.0f : 0.5f);
 
-    const bool gainOn = current.enabled[(size_t) StripModule::gain] && ! current.bypassAll;
+    const bool gainOn = current.enabled[(size_t) StripModule::gain] && ! isBypassed();
 
     gainSlider.setEnabled (gainOn);
     gainLabel.setEnabled (gainOn);
@@ -381,7 +382,7 @@ void StripPanel::updateEnabledStates()
     gainLabel.setAlpha (gainOn ? 1.0f : 0.5f);
     phaseInvertButton.setAlpha (gainOn ? 1.0f : 0.5f);
 
-    const bool gateOn = current.enabled[(size_t) StripModule::gateExpander] && ! current.bypassAll;
+    const bool gateOn = current.enabled[(size_t) StripModule::gateExpander] && ! isBypassed();
 
     thresholdSlider.setEnabled (gateOn);
     ratioSlider.setEnabled (gateOn);
@@ -394,9 +395,9 @@ void StripPanel::updateEnabledStates()
     gateMeter.setAlpha (gateOn ? 1.0f : 0.5f);
     gateMeterLabel.setAlpha (gateOn ? 1.0f : 0.5f);
 
-    const bool compOn = current.enabled[(size_t) StripModule::compressor] && ! current.bypassAll;
+    const bool compOn = current.enabled[(size_t) StripModule::compressor] && ! isBypassed();
 
-    const bool eqOn = current.enabled[(size_t) StripModule::eq] && ! current.bypassAll;
+    const bool eqOn = current.enabled[(size_t) StripModule::eq] && ! isBypassed();
 
     eqHighPassButton.setEnabled (eqOn);
     eqHighPassButton.setAlpha (eqOn ? 1.0f : 0.5f);
@@ -411,7 +412,7 @@ void StripPanel::updateEnabledStates()
         }
     }
 
-    const bool limiterOn = current.enabled[(size_t) StripModule::limiter] && ! current.bypassAll;
+    const bool limiterOn = current.enabled[(size_t) StripModule::limiter] && ! isBypassed();
 
     limiterCeilingSlider.setEnabled (limiterOn);
     limiterCeilingLabel.setEnabled (limiterOn);
@@ -434,7 +435,7 @@ void StripPanel::updateEnabledStates()
     }
 
     for (auto& button : moduleButtons)
-        button->setAlpha (current.bypassAll ? 0.5f : 1.0f);
+        button->setAlpha (isBypassed() ? 0.5f : 1.0f);
 }
 
 void StripPanel::settingsEdited()
@@ -844,5 +845,14 @@ void StripPanel::openPresetsFolder()
     }
 
     folder.revealToUser();
+}
+
+void StripPanel::setAllStripsOff (bool off)
+{
+    if (allStripsOff == off)
+        return;
+
+    allStripsOff = off;
+    showSettings();
 }
 } // namespace ts9

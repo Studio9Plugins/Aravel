@@ -61,6 +61,20 @@ public:
     int getAutosaveMinutes() const;
     void setAutosaveMinutes (int);
 
+    /** File > Export Main Mix: the options used last time. The folder is "" until the user chose one; the sample rate
+        is 0 until the user chose one (the dialog then offers the song's own rate); the bit depth is 16 or 24
+        (default 24). Invalid values are ignored. */
+    juce::String getExportFolder() const;
+    void setExportFolder (const juce::String&);
+    int getExportSampleRate() const;               // 0 (not chosen), 44100 or 48000
+    void setExportSampleRate (int);
+    int getExportBitDepth() const;                 // 16 or 24
+    void setExportBitDepth (int);
+    bool getExportRealtime() const;                // default false: offline
+    void setExportRealtime (bool);
+    bool getExportDither() const;                  // dither when exporting 16 bits, default true
+    void setExportDither (bool);
+
     void save();
 
     static constexpr double maxLatencyMs = 500.0;

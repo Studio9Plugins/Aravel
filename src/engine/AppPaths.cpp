@@ -10,6 +10,7 @@ juce::File getSettingsFile()     { return getSettingsFolder().getChildFile ("set
 juce::File getSongsFolder()          { return documentsRoot().getChildFile (productName).getChildFile ("Song"); }
 juce::File getPresetsFolder()        { return documentsRoot().getChildFile (productName).getChildFile ("Presets"); }
 juce::File getTemplatesFolder()      { return documentsRoot().getChildFile (productName).getChildFile ("Templates"); }
+juce::File getExportFolder()          { return documentsRoot().getChildFile (productName).getChildFile ("Export"); }
 juce::File getScratchProjectFolder() { return getSongsFolder().getChildFile ("Untitled"); }
 
 MigrationResult migrateLegacyData (const juce::File& appData)
