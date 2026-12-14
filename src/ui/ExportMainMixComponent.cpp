@@ -237,7 +237,7 @@ void ExportMainMixComponent::resized()
     constexpr int labelWidth = 110, rowHeight = 26, gap = 8;
     auto options = area;
 
-    auto nextRow = [&options] (int height)
+    auto nextRow = [&options, gap] (int height)   // gap is a constexpr local: MSVC needs it captured
     {
         auto r = options.removeFromTop (height);
         options.removeFromTop (gap);

@@ -5,7 +5,7 @@ cmake_minimum_required(VERSION 3.22)
 # ignores it and builds for the version of the SDK that is installed. Set it back to 11.0 if 10.13 does not work.
 set(CMAKE_OSX_DEPLOYMENT_TARGET "10.13" CACHE STRING "Minimum macOS version")
 
-project(Aravel VERSION 0.3.3 LANGUAGES C CXX)
+project(Aravel VERSION 0.3.4 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
