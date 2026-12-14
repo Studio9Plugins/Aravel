@@ -297,6 +297,8 @@ Hardened-runtime entitlements are in `packaging/macos/Entitlements.plist` (audio
 
 **macOS version:** the app is built for macOS 10.13 (High Sierra) and later on Intel Macs; Apple Silicon Macs need macOS 11 (Big Sur) or later anyway, so the arm64 part of the universal app is built for 11.0 (`CMAKE_OSX_DEPLOYMENT_TARGET` is set before `project()` in `CMakeLists.txt` and again in the workflow; a CI step checks both parts with `otool`). CI cannot run the app on an old macOS, so test on an older system when you can. If 10.13 does not build or run, set `CMAKE_OSX_DEPLOYMENT_TARGET` back to `11.0` in `CMakeLists.txt` and the workflow, and change the Intel value in the `otool` check.
 
+**macOS channels:** macOS can open the Model 12 (16, 24) as a 2-channel device; Settings then lists only *Front Left* and *Front Right*. Open Audio MIDI Setup (Applications > Utilities), select the mixer, set its Input and Output format to the multi-channel one and restart Aravel. Settings and the setup check say so when the device offers too few channels.
+
 **Windows ASIO:** the app lists every driver type JUCE finds: ASIO, Windows Audio (shared, exclusive and low-latency) and DirectSound. ASIO needs the Steinberg ASIO SDK, which is included in `third_party/ASIOSDK/` (used under its GPLv3 option, see [License](#license)). CMake finds it by itself on Windows; use `-DTS9_ASIO_SDK_DIR=<folder with common/asio.h>` for another location. The CMake output says `ASIO: enabled` or `ASIO: disabled`. No secrets are needed for ASIO in CI.
 
 ## Project layout

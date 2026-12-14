@@ -19,6 +19,11 @@ public:
         statusLabel.setJustificationType (juce::Justification::topLeft);
         addAndMakeVisible (statusLabel);
 
+        channelsWarning.setFont (juce::FontOptions (12.0f));
+        channelsWarning.setColour (juce::Label::textColourId, colours::accent);
+        channelsWarning.setJustificationType (juce::Justification::topLeft);
+        addChildComponent (channelsWarning);
+
         mainOutLabel.setText ("Main USB output", juce::dontSendNotification);
         const auto& profile = DeviceProfile::get (model);
 
@@ -99,6 +104,13 @@ public:
                                  juce::dontSendNotification);
         }
 
+        const auto hint = setupcheck::channelsHint (info, DeviceProfile::get (model));
+        channelsWarning.setText (hint.isEmpty() ? juce::String()
+                                                : "Only " + juce::String (info.activeInputs) + " in / " + juce::String (info.activeOutputs)
+                                                      + " out are active. " + hint,
+                                 juce::dontSendNotification);
+        channelsWarning.setVisible (hint.isNotEmpty());
+
         const bool manual = settings.getLatencyAuto() == false;
         manualEditor.setVisible (manual);
         manualUnit.setVisible (manual);
@@ -120,6 +132,10 @@ public:
         selector.setBounds (b.getX(), b.getY(), b.getWidth(), 330);
         b.removeFromTop (selector.getHeight() + 8);
         statusLabel.setBounds (b.removeFromTop (34));
+
+        if (channelsWarning.isVisible())
+            channelsWarning.setBounds (b.removeFromTop (34));
+
         b.removeFromTop (10);
 
         auto row = b.removeFromTop (28);
@@ -171,7 +187,7 @@ private:
     Callbacks callbacks;
 
     juce::AudioDeviceSelectorComponent selector;
-    juce::Label statusLabel, mainOutLabel, mainOutNote, latencyLabel, manualUnit, measuredLabel, monitorNote;
+    juce::Label statusLabel, channelsWarning, mainOutLabel, mainOutNote, latencyLabel, manualUnit, measuredLabel, monitorNote;
     juce::ToggleButton monitorToggle;
     juce::ComboBox mainOutBox, latencyModeBox;
     juce::TextEditor manualEditor;
