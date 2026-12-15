@@ -67,6 +67,23 @@ public:
         or -1 for none. The track that normally uses that pair is switched off. Survives prepare(). */
     void setMainOutput (int firstOutputChannel);
 
+    /** The monitor output: the stereo pair that starts at this zero-based output channel, at `gain` (linear); -1 = off.
+        A pair that overlaps the mixer's own outputs, or that the device does not have, stays silent. A mono track plays
+        on both sides, 3 dB down on each (monoMonitorGain). Nothing here changes what the mixer gets.
+        Which tracks it plays: see setMonitorTracks(). Survives prepare(). */
+    void setMonitor (int firstOutputChannel, float gain);
+
+    /** The pan law of the monitor output: a mono track sits in the centre, at -3 dB on each side, so it has the same power
+        as a stereo track of the same level. */
+    static constexpr float monoMonitorGain = 0.70710678f;
+
+    /** What the monitor output plays: bit n = track n, 0 = nothing. The chosen tracks are heard after their strips,
+        whatever their mute and solo, and also when they have no USB output (Main by default, or a pair that Main has
+        taken). Main plays its recording while the transport plays, and otherwise (stopped, recording, or nothing recorded
+        on it) its live input: the mixer's own mix. That live signal only ever goes to the monitor pair, never to a mixer
+        output (it would be a loop). Cheap when nothing changed. Survives prepare(). */
+    void setMonitorTracks (juce::uint32 trackMask);
+
     /** How many tracks have allocated their buffer ring so far (a track gets one when it first has clips to play). */
     int getNumTracksWithRing() const noexcept
     {
@@ -113,12 +130,15 @@ public:
 
     /** Audio thread. Adds the signal of each track to `outputs`, which the caller has cleared: the playback on the
         Play route and, when `monitoring` is on, the USB input (`inputs`) on the Idle and Rec routes, always through
-        the track's channel strip. Main is never monitored (its input is the mixer's own mix: that would be a loop).
+        the track's channel strip. Main's input never goes back to the mixer (it is the mixer's own mix:
+        that would be a loop); it is only passed to the monitor output, when chosen there and `liveMain` is on (whatever
+        `monitoring` says).
         With `monitoring` on, a track that changes route is cross-faded over about 5 ms; with it off the playback
         starts and stops at once. A muted or not soloed track is silent. */
     void process (const float* const* inputs, int numInputChannels,
                   float* const* outputs, int numOutputChannels, int numSamples,
-                  juce::int64 position, bool playing, bool monitoring, const CaptureEngine& capture) noexcept;
+                  juce::int64 position, bool playing, bool monitoring, const CaptureEngine& capture,
+                  bool liveMain = true) noexcept;
 
     /** Playback only (no input monitoring). */
     void process (float* const* outputs, int numOutputChannels, int numSamples,
@@ -132,6 +152,7 @@ private:
 
     struct Track
     {
+        int index = 0;
         int numChannels = 1;
         int firstIn = 0;                        // USB input channel of this track (to stay silent while it records)
         std::atomic<int> firstOut { 0 };        // USB output channel (the left one for a stereo track), -1 = off
@@ -150,7 +171,7 @@ private:
         std::atomic<float> meterPeak[maxChannels] { 0.0f, 0.0f };     // after the strip, since the last poll
         std::atomic<bool> meterClip[maxChannels] { false, false };
 
-        bool isMain = false;                    // the main mix: never monitored
+        bool isMain = false;                    // the main mix: its input never goes back to the mixer
         std::atomic<int> route { 0 };           // Route, for the meters
 
         // Audio thread only: the gains of the playback and of the monitored input (cross-fade between the routes).
@@ -194,6 +215,10 @@ private:
     juce::int64 keepBehind = 0;
     std::atomic<int> underruns { 0 };
     std::atomic<int> mainOutputChannel { -1 };
+    std::atomic<int> monitorChannel { -1 };
+    std::atomic<juce::uint32> monitorTracks { 0 };  // bit n = track n
+    std::atomic<float> monitorGain { 0.5f };
+    float lastMonitorGain = 0.5f;               // audio thread only: the gain is ramped over a block when it changes
     const DeviceProfile* profile = &DeviceProfile::get (Model::model12);
 
     // Reader thread only. Channel c of `chunk` starts at c * chunkSize.

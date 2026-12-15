@@ -52,6 +52,7 @@ void PlaybackEngine::prepare (int numTracks, double rate, int maxBlockSize)
         const auto& layout = profile->getTrack (i);
 
         auto t = std::make_unique<Track>();
+        t->index = i;
         t->numChannels = layout.numChannels;
         t->firstIn = layout.firstUsbIn;
         t->firstOut.store (layout.firstUsbOut);
@@ -79,6 +80,19 @@ void PlaybackEngine::setMainOutput (int firstOutputChannel)
     mainOutputChannel.store (firstOutputChannel);
     notify();
     applyMainOutput();
+}
+
+void PlaybackEngine::setMonitor (int firstOutputChannel, float gain)
+{
+    monitorChannel.store (firstOutputChannel);
+    monitorGain.store (juce::jlimit (0.0f, 1.0f, gain));
+    notify();   // a track with no USB output of its own (Main) may need its ring now
+}
+
+void PlaybackEngine::setMonitorTracks (juce::uint32 trackMask)
+{
+    if (monitorTracks.exchange (trackMask) != trackMask)
+        notify();   // a track with no USB output of its own (Main) may need its ring now
 }
 
 void PlaybackEngine::applyMainOutput()
@@ -229,7 +243,8 @@ bool PlaybackEngine::readRing (Track& t, juce::int64 start, int n, float* const*
 
 void PlaybackEngine::process (const float* const* inputs, int numInputChannels,
                               float* const* outputs, int numOutputChannels, int numSamples,
-                              juce::int64 position, bool playing, bool monitoring, const CaptureEngine& capture) noexcept
+                              juce::int64 position, bool playing, bool monitoring, const CaptureEngine& capture,
+                              bool liveMain) noexcept
 {
     bool anySolo = false;
     for (auto& t : tracks)
@@ -238,6 +253,21 @@ void PlaybackEngine::process (const float* const* inputs, int numInputChannels,
 
     // With monitoring the gains move over about 5 ms; without it they jump (a step of 1 reaches any target at once).
     const float step = monitoring ? rampStep : 1.0f;
+
+    // The monitor pair: after the mixer's own outputs only, so nothing else of the app writes to it.
+    float* mon[2] = { nullptr, nullptr };
+    {
+        const int mon0 = monitorChannel.load (std::memory_order_relaxed);
+
+        if (mon0 >= profile->usbOutputs && mon0 + 2 <= numOutputChannels
+            && outputs[mon0] != nullptr && outputs[mon0 + 1] != nullptr)
+        {
+            mon[0] = outputs[mon0];
+            mon[1] = outputs[mon0 + 1];
+        }
+    }
+
+    const auto monTracks = monitorTracks.load (std::memory_order_relaxed);
 
     for (auto& tp : tracks)
     {
@@ -251,13 +281,6 @@ void PlaybackEngine::process (const float* const* inputs, int numInputChannels,
         const bool audible = ! t.muted.load (std::memory_order_relaxed)
                                && ! (anySolo && ! t.soloed.load (std::memory_order_relaxed));
 
-        // Playback that starts (from stop, or after a mute) plays at full level at once, as it always did.
-        if (route == Route::play && (t.lastRoute == Route::idle || ! t.wasAudible))
-            t.playGain = 1.0f;
-
-        t.lastRoute = route;
-        t.wasAudible = audible;
-
         const int out0 = t.firstOut.load (std::memory_order_relaxed);
 
         float* outs[maxChannels] = { nullptr, nullptr };
@@ -269,7 +292,21 @@ void PlaybackEngine::process (const float* const* inputs, int numInputChannels,
             haveOutputs = outs[c] != nullptr;
         }
 
-        if (! haveOutputs || ! audible)
+        const bool toMixer = haveOutputs && audible;
+
+        // The monitor plays exactly the chosen tracks, whatever their mute, solo and USB output.
+        const bool toMonitor = mon[0] != nullptr && ((monTracks >> t.index) & 1u) != 0;
+
+        // Playback that starts (from stop, or after a mute) plays at full level at once, as it always did.
+        const bool heard = audible || toMonitor;
+
+        if (route == Route::play && (t.lastRoute == Route::idle || ! t.wasAudible))
+            t.playGain = 1.0f;
+
+        t.lastRoute = route;
+        t.wasAudible = heard;
+
+        if (! toMixer && ! toMonitor)
         {
             t.playGain = 0.0f;
             t.monGain = 0.0f;
@@ -278,7 +315,8 @@ void PlaybackEngine::process (const float* const* inputs, int numInputChannels,
         }
 
         const float* ins[maxChannels] = { nullptr, nullptr };
-        bool haveInputs = ! t.isMain && inputs != nullptr;
+        const bool mainLive = t.isMain && liveMain && toMonitor;
+        bool haveInputs = (! t.isMain || mainLive) && inputs != nullptr;
 
         for (int c = 0; haveInputs && c < nch; ++c)
         {
@@ -287,7 +325,19 @@ void PlaybackEngine::process (const float* const* inputs, int numInputChannels,
         }
 
         const float playTarget = (route == Route::play && t.hasClips.load (std::memory_order_relaxed)) ? 1.0f : 0.0f;
-        const float monTarget = (route != Route::play && monitoring && haveInputs) ? 1.0f : 0.0f;
+        const bool passInput = t.isMain ? playTarget == 0.0f : (route != Route::play && monitoring);
+        const float monTarget = (passInput && haveInputs) ? 1.0f : 0.0f;
+
+        // Main is either its recording or its live input, never a cross-fade of both: the live input is the mixer's own
+        // mix and must not reach a mixer output, not even for a few samples.
+        const bool mainIsLive = t.isMain && monTarget > 0.0f;
+
+        if (mainIsLive)
+            t.playGain = 0.0f;
+        else if (t.isMain)
+            t.monGain = 0.0f;
+
+        const float trackStep = mainIsLive ? rampStep : step;
 
         // Nothing to play or monitor, and nothing left to fade out: no ring read, no strip, no meter.
         if (playTarget == 0.0f && monTarget == 0.0f && t.playGain == 0.0f && t.monGain == 0.0f)
@@ -337,8 +387,8 @@ void PlaybackEngine::process (const float* const* inputs, int numInputChannels,
             {
                 for (int i = 0; i < n; ++i)
                 {
-                    gp += juce::jlimit (-step, step, playTarget - gp);
-                    gm += juce::jlimit (-step, step, monTarget - gm);
+                    gp += juce::jlimit (-trackStep, trackStep, playTarget - gp);
+                    gm += juce::jlimit (-trackStep, trackStep, monTarget - gm);
 
                     for (int c = 0; c < nch; ++c)
                         data[c][i] = data[c][i] * gp + (useInput && ins[c] != nullptr ? ins[c][done + i] * gm : 0.0f);
@@ -351,8 +401,9 @@ void PlaybackEngine::process (const float* const* inputs, int numInputChannels,
             juce::AudioBuffer<float> buffer (data, nch, n);
             t.strip.process (buffer);
 
-            // The output meter (after the strip, as sent to the mixer) is shown on the Play route only.
-            if (route == Route::play)
+            // The output meter (after the strip, as sent to the mixer) is shown on the Play route only. A muted track that
+            // is only heard on the monitor shows nothing, like any muted track.
+            if (route == Route::play && audible && ! mainIsLive)
             {
                 for (int c = 0; c < nch; ++c)
                 {
@@ -367,10 +418,47 @@ void PlaybackEngine::process (const float* const* inputs, int numInputChannels,
                 }
             }
 
-            for (int c = 0; c < nch; ++c)
-                juce::FloatVectorOperations::add (outs[c] + done, data[c], n);
+            if (toMixer && ! mainIsLive)
+                for (int c = 0; c < nch; ++c)
+                    juce::FloatVectorOperations::add (outs[c] + done, data[c], n);
+
+            if (toMonitor)
+            {
+                for (int side = 0; side < 2; ++side)
+                {
+                    if (nch == 1)
+                        juce::FloatVectorOperations::addWithMultiply (mon[side] + done, data[0], monoMonitorGain, n);
+                    else
+                        juce::FloatVectorOperations::add (mon[side] + done, data[side], n);
+                }
+            }
         }
     }
+
+    // The monitor level, on the sum (ramped over the block when it changed, so a level change does not click).
+    const float targetGain = monitorGain.load (std::memory_order_relaxed);
+
+    if (mon[0] != nullptr)
+    {
+        if (targetGain == lastMonitorGain)
+        {
+            for (auto* m : mon)
+                juce::FloatVectorOperations::multiply (m, targetGain, numSamples);
+        }
+        else
+        {
+            const float delta = (targetGain - lastMonitorGain) / (float) juce::jmax (1, numSamples);
+
+            for (int i = 0; i < numSamples; ++i)
+            {
+                const float g = lastMonitorGain + delta * (float) (i + 1);
+                mon[0][i] *= g;
+                mon[1][i] *= g;
+            }
+        }
+    }
+
+    lastMonitorGain = targetGain;
 }
 
 // ------------------------------------------------------------ reader thread
@@ -422,7 +510,10 @@ bool PlaybackEngine::fill (Track& t, juce::int64 playhead)
         vf = vt = playhead;
     }
 
-    if (t.firstOut.load() < 0)   // no USB output (Main by default, or a pair that Main has taken): keep the window empty
+    // No USB output (Main by default, or a pair that Main has taken): keep the window empty, unless the monitor plays it.
+    const bool onMonitor = monitorChannel.load() >= 0 && ((monitorTracks.load() >> t.index) & 1u) != 0;
+
+    if (t.firstOut.load() < 0 && ! onMonitor)
     {
         resetRing (t, playhead);
         return false;

@@ -245,11 +245,12 @@ MainComponent::MainComponent()
     trackArea.rebuild();
 
     const auto savedDevice = settings.getAudioDeviceState();
-    const auto error = engine.initialise (DeviceProfile::maxUsbInputs, DeviceProfile::maxUsbOutputs,
+    const auto error = engine.initialise (DeviceProfile::maxUsbInputs, DeviceProfile::maxDeviceOutputs,
                                           project.profile(), savedDevice.get());
     engine.getDeviceManager().addChangeListener (this);
 
     applyMainOutput();
+    applyMonitor();
     updateDeviceLabel();
     updateDiskInfo();
     stripPanel.setTrack (project.getTrack (0), project.profile());
@@ -292,6 +293,7 @@ void MainComponent::changeListenerCallback (juce::ChangeBroadcaster*)
     settings.setAudioDeviceState (state.get());
     settings.save();
     updateDeviceLabel();
+    applyMonitor();   // the new device may or may not have the monitor pair
 }
 
 int MainComponent::getLatencySamples() const
@@ -307,6 +309,18 @@ void MainComponent::setMainOutputChoice (int choice)
     settings.setMainOutput (project.getModel(), choice);
     settings.save();
     applyMainOutput();
+}
+
+void MainComponent::applyMonitor()
+{
+    const double db = settings.getMonitorLevelDb();
+    const float gain = db <= AppSettings::minMonitorLevelDb ? 0.0f : juce::Decibels::decibelsToGain ((float) db);
+    const int channel = project.profile().getMonitorChannel (settings.getMonitorOutput());
+    engine.getPlayback().setMonitor (channel, gain);
+
+    // The listen buttons are only shown when the open device really has the pair.
+    const auto info = engine.getDeviceInfo();
+    trackArea.setMonitorOn (channel >= 0 && info.open && channel + 2 <= info.activeOutputs);
 }
 
 void MainComponent::mouseDoubleClick (const juce::MouseEvent& e)
@@ -384,6 +398,13 @@ void MainComponent::openSettings()
     SettingsComponent::Callbacks callbacks;
     callbacks.setShowMainTrack = [this] (bool shouldBeShown) { return setMainTrackShown (shouldBeShown); };
     callbacks.setMainOutput = [this] (int choice) { setMainOutputChoice (choice); };
+    callbacks.setMonitor = [this] (int choice, double levelDb)
+    {
+        settings.setMonitorOutput (choice);
+        settings.setMonitorLevelDb (levelDb);
+        settings.save();
+        applyMonitor();
+    };
     callbacks.setInputMonitoring = [this] (bool on)
     {
         engine.setInputMonitoring (on);
@@ -806,6 +827,7 @@ void MainComponent::stopRecording()
 void MainComponent::syncPlaybackState()
 {
     auto& playback = engine.getPlayback();
+    juce::uint32 listenMask = 0;
 
     for (int i = 0; i < playback.getNumTracks(); ++i)
     {
@@ -822,6 +844,11 @@ void MainComponent::syncPlaybackState()
             playback.setMuted (i, t.muted || ! visible);
             playback.setSoloed (i, t.soloed && visible);
         }
+
+        // The monitor plays the tracks whose headphone is on; during the export only Main's recording, if it is one of them.
+        if (t.monitored && visible && (! exportIsolatesMain || t.isMain))
+            listenMask |= juce::uint32 (1) << i;
+
         auto strip = t.strip;
 
         if (! allStripsOn)
@@ -829,6 +856,9 @@ void MainComponent::syncPlaybackState()
 
         playback.setStripSettings (i, strip);
     }
+
+    engine.setLiveMain (! exportIsolatesMain);
+    playback.setMonitorTracks (listenMask);
 }
 
 void MainComponent::updateRecordingInfo()
@@ -2376,6 +2406,7 @@ void MainComponent::applyLoadedProject()
     auto& playback = engine.getPlayback();
 
     applyMainOutput();
+    applyMonitor();      // the monitor pair follows the model's number of outputs
 
     for (int i = 0; i < project.getNumTracks(); ++i)
         playback.setClips (i, project.getTrack (i).clips);

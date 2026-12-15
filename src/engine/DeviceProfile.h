@@ -42,6 +42,7 @@ struct DeviceProfile
 
     static constexpr int maxUsbInputs = 24;
     static constexpr int maxUsbOutputs = 22;
+    static constexpr int maxDeviceOutputs = 32;      // the most outputs to open: the mixer's, then pairs for the monitor output
     static constexpr int maxTracks = 18;
     static constexpr int maxMainOutputChoices = 12;  // none + up to 11 stereo pairs (Model 24: 1/2 ... 21/22)
 
@@ -60,6 +61,14 @@ struct DeviceProfile
     int getMainOutputChannel (int choice) const;       // first USB output channel, -1 = none
     juce::String getMainOutputLabel (int choice) const; // "None", "USB 1/2", "USB 3/4" ...
     int clampMainOutputChoice (int choice) const;
+
+    /** The monitor output: a stereo pair after the mixer's own USB outputs, for listening somewhere else than the mixer
+        (on macOS an Aggregate Device of the mixer, first, and the Mac's speakers or another interface adds such pairs).
+        Choice 0 = off, n = the n-th pair after the model's outputs (Model 12: 1 = outputs 11/12, 2 = 13/14 ...). */
+    int getMonitorChannel (int choice) const noexcept      { return choice <= 0 ? -1 : usbOutputs + 2 * (choice - 1); }
+    /** Off, then every whole pair that a device with `deviceOutputs` outputs has after the model's outputs. */
+    int getNumMonitorChoices (int deviceOutputs) const noexcept   { return 1 + juce::jmax (0, (deviceOutputs - usbOutputs) / 2); }
+    juce::String getMonitorLabel (int choice) const;    // "Off", "Out 11/12" ...
 
     /** Can this track be used with an audio interface that has `activeInputs` USB inputs and `activeOutputs` USB
         outputs? Its inputs must exist (to record it) and, if it has a USB output of its own, that must exist too

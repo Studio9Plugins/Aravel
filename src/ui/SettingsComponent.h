@@ -32,6 +32,8 @@ public:
         std::function<bool (bool)> setShowMainTrack;
         /** 0 = none, n = the n-th stereo pair of the project's model. */
         std::function<void (int)> setMainOutput;
+        /** The monitor output: 0 = off, n = the n-th stereo pair after the mixer's outputs; its level in dB. */
+        std::function<void (int choice, double levelDb)> setMonitor;
         /** Input monitoring on or off (the audio engine and the saved setting). */
         std::function<void (bool)> setInputMonitoring;
         /** Level meters in the track headers, and the clip indicators on them. */

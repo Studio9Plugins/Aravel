@@ -48,6 +48,10 @@ TrackRow::TrackRow (Project& p, const ViewSettings& v, int activeIndex)
     setupToggle (recButton,  colours::record, track().recordArmed);
     setupToggle (muteButton, colours::mute,   track().muted);
     setupToggle (soloButton, colours::solo,   track().soloed);
+    setupToggle (listenButton, colours::monitor, track().monitored);
+    listenButton.setTooltip (track().isMain
+        ? "Listen: play Main on the monitor output. Its recording while playing, otherwise the mixer's live mix"
+        : "Listen: play this track on the monitor output, whatever its mute and solo");
 
     meter.setNumChannels (track().numChannels);
     meter.onClipClicked = [this]
@@ -112,6 +116,14 @@ void TrackRow::updateButtonStates()
     muteButton.setEnabled (usable && ! recordingThisTrack && hasPlayback);
     soloButton.setEnabled (usable && ! recordingThisTrack && hasPlayback);
     nameLabel.setAlpha (usable ? 1.0f : 0.5f);
+
+    // Listen does not touch the mixer, so it is never locked. Without a monitor output the Takes button gets its place.
+    if (listenButton.isVisible() != view.monitorOn)
+    {
+        listenButton.setVisible (view.monitorOn);
+        resized();
+    }
+
     repaint();
 }
 
@@ -614,7 +626,15 @@ void TrackRow::resized()
     auto row2 = h.removeFromTop (22);
     recButton.setBounds  (row2.removeFromLeft (26));  row2.removeFromLeft (4);
     muteButton.setBounds (row2.removeFromLeft (26));  row2.removeFromLeft (4);
-    soloButton.setBounds (row2.removeFromLeft (26));  row2.removeFromLeft (8);
+    soloButton.setBounds (row2.removeFromLeft (26));  row2.removeFromLeft (4);
+
+    if (listenButton.isVisible())
+    {
+        listenButton.setBounds (row2.removeFromLeft (26));
+        row2.removeFromLeft (4);
+    }
+
+    row2.removeFromLeft (4);
     takesButton.setBounds (row2);
 
     // Each take lane has its two buttons under the take's name.

@@ -22,7 +22,7 @@ public:
 
     /** Opens the audio device from `savedState` (what AudioDeviceManager::createStateXml() gave last time),
         or, with no saved state, a TASCAM Model 12/16/24 if one is connected and otherwise the default device.
-        `maxInputs` / `maxOutputs` are the most channels that the device may open (24 / 22 covers every model); the
+        `maxInputs` / `maxOutputs` are the most channels that the device may open (24 / 32 covers every model and a monitor pair); the
         tracks and the captured inputs follow `profile`. Returns an error message, or an empty string. */
     juce::String initialise (int maxInputs, int maxOutputs, const DeviceProfile& profile,
                              const juce::XmlElement* savedState = nullptr);
@@ -37,6 +37,10 @@ public:
         On by default. It is always off during the setup check. */
     void setInputMonitoring (bool on) noexcept         { inputMonitoring.store (on); }
     bool isInputMonitoring() const noexcept            { return inputMonitoring.load(); }
+
+    /** Main's live input on the monitor output (see PlaybackEngine::setMonitorTracks). On by default; off during a
+        real-time export, which plays Main's recording. It is always off during the setup check. */
+    void setLiveMain (bool on) noexcept                { liveMain.store (on); }
     void shutdown();
 
     double getSampleRate() const noexcept   { return sampleRate.load(); }
@@ -70,6 +74,7 @@ private:
     PlaybackEngine playback;
     const DeviceProfile* profile = &DeviceProfile::get (Model::model12);
     std::atomic<bool> inputMonitoring { true };
+    std::atomic<bool> liveMain { true };
     std::atomic<double> sampleRate { 48000.0 };
 
     // Loopback test. The buffers are allocated once and never resized, so the audio thread can use them without locks.

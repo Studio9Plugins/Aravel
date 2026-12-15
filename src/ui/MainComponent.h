@@ -111,6 +111,7 @@ private:
     void transferClip (int fromTrack, int toTrack, int clipIndex, juce::int64 newStart, bool copy);
     void duplicateSelectedClip();
     void applyMainOutput();
+    void applyMonitor();                           // the monitor output and level from the settings
     void refreshDeviceChannels();
     void performUndo();
     void performRedo();

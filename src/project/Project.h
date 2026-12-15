@@ -21,6 +21,7 @@ struct TrackInfo
     bool recordArmed = false;
     bool muted = false;
     bool soloed = false;
+    bool monitored = false;       // plays on the monitor output (its headphone button); on for Main in a new project
     int heightMultiplier = 1;     // 1 or 2 (2x the minimum height)
     std::vector<Clip> clips;          // the comp lane: what plays
     std::vector<Take> takes;          // every recording pass, newest last (up to maxTakesPerTrack)

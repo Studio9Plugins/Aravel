@@ -196,6 +196,18 @@ How it fits the TASCAM mixers (all models): the analog input, after A/D conversi
 - **PC:** the channel takes the signal from the USB return: you hear the input through Aravel with the USB send/return latency (about the audio buffer twice). Under about 5 ms that is negligible, so a channel strip with no latency of its own can be used for live mixing too.
 - **MTR:** the channel takes the SD card recorder; the USB return is not heard.
 
+## Monitor output
+
+To listen somewhere else than the mixer, for example on the computer's speakers, choose a **Monitor output** (Settings > Device): a stereo pair *after* the mixer's own USB outputs, with its own level (-60 to 0 dB, default -6 dB). The mixer gets exactly what it got before. A mono track plays on both sides, 3 dB down on each, so that it is balanced with the stereo tracks. While the device has that pair, every track header shows a **headphone** (listen) button next to R / M / S:
+
+- The monitor plays **exactly the tracks whose headphone is on**, after their channel strips, whatever their Mute and Solo. So a track can be muted on the mixer and still be heard on the speakers. No headphone on: silence.
+- **Main** is on by default. It plays the mixer's **live main mix** (whatever the Input monitoring setting), and its recording while the transport plays, if it has one. The live mix only goes to the monitor output, never back to the mixer. It already contains the other tracks, so use Main alone or the other tracks without it.
+- The headphone buttons are saved with the song, like Mute and Solo.
+
+During a real-time export the monitor plays only Main's recording, if Main's headphone is on.
+
+The app opens one audio device, so the extra pair must belong to it. On macOS make an **Aggregate Device** in Audio MIDI Setup: add the mixer **first** (so its channels keep their numbers and it is the clock source), then the Mac's speakers or another interface, with Drift Correction on for that one, and choose the Aggregate Device in Settings. With a Model 12 the speakers become outputs 11/12 (Model 16: 15/16, Model 24: 23/24): choose **Out 11/12** as the monitor output and make sure those channels are active in the device list. Windows (ASIO) cannot combine two devices, so there it is of no use for now.
+
 ## How it works with the mixer
 
 - **Audio:** USB at the device's sample rate (default 48 kHz / 24-bit), with the mixer in its default multi-channel USB mode.

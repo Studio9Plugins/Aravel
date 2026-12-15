@@ -212,7 +212,7 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* inputCha
     const bool monitoring = inputMonitoring.load (std::memory_order_relaxed) && loopState.load() == 0;
 
     playback.process (inputChannelData, numInputChannels, outputChannelData, numOutputChannels, playSamples, position, running,
-                      monitoring, capture);
+                      monitoring, capture, liveMain.load (std::memory_order_relaxed) && loopState.load() == 0);
 
     // Setup check: play the pulse on one output and record two inputs from the same moment.
     if (loopState.load() == 1)

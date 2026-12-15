@@ -6,6 +6,7 @@
 #include "project/Project.h"
 #include "BinaryData.h"
 #include "ui/LevelMeter.h"
+#include "ui/ListenButton.h"
 #include "ui/TakesButton.h"
 #include "ui/ToolbarButton.h"
 
@@ -35,6 +36,7 @@ struct ViewSettings
     bool punchEnabled = false;
     SnapValue snap = SnapValue::beat;   // used when dragging and trimming clips
     int mainOutputChannel = -1;         // USB output pair (first channel) that Main plays to, -1 = none
+    bool monitorOn = false;             // the monitor output is in use: the headers show the listen (headphone) button
     juce::int64 songStart = 0;          // song markers (samples); songEnd < 0 = no end marker
     juce::int64 songEnd = -1;
     bool showMeters = true;             // input level meters in the track headers
@@ -49,7 +51,7 @@ struct ViewSettings
     }
 };
 
-/** One track: a header on the left (name and track height button, level meter, REC/MUTE/SOLO, Takes) and a lane.
+/** One track: a header on the left (name and track height button, level meter, REC/MUTE/SOLO, LISTEN while there is a monitor output, Takes) and a lane.
 
     In the lane, a clip can be selected by clicking it, moved by dragging its body
     and trimmed by dragging its left or right edge. On the selected clip, the square
@@ -169,6 +171,7 @@ private:
 
     juce::Label nameLabel;
     juce::TextButton recButton { "R" }, muteButton { "M" }, soloButton { "S" };
+    ListenButton listenButton;            // headphone: only shown while there is a monitor output
     // Takes (picture + "N/16") and the track height button (TrackExpand when normal, TrackNormal when expanded).
     TakesButton takesButton { "Show / hide the takes", BinaryData::Takes_png, BinaryData::Takes_pngSize };
     ToolbarButton expandButton { "Expand the track height", BinaryData::TrackNormal_png, BinaryData::TrackNormal_pngSize,
