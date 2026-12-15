@@ -70,6 +70,10 @@ struct DeviceProfile
     int getNumMonitorChoices (int deviceOutputs) const noexcept   { return 1 + juce::jmax (0, (deviceOutputs - usbOutputs) / 2); }
     juce::String getMonitorLabel (int choice) const;    // "Off", "Out 11/12" ...
 
+    /** Is this the name of one of the mixers (any driver)? Such a device is never offered as a separate monitor device: the
+        mixer's own mix would go back into it. */
+    static bool isMixerName (const juce::String& deviceName);
+
     /** Can this track be used with an audio interface that has `activeInputs` USB inputs and `activeOutputs` USB
         outputs? Its inputs must exist (to record it) and, if it has a USB output of its own, that must exist too
         (to play it back). Main only needs its inputs. With fewer channels the first tracks work and the rest are off:

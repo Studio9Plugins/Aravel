@@ -73,6 +73,9 @@ public:
         Which tracks it plays: see setMonitorTracks(). Survives prepare(). */
     void setMonitor (int firstOutputChannel, float gain);
 
+    /** For setMonitor(): the monitor is another audio device. process() then adds it to `separateMonitor`. */
+    static constexpr int separateDevice = 1 << 20;
+
     /** The pan law of the monitor output: a mono track sits in the centre, at -3 dB on each side, so it has the same power
         as a stereo track of the same level. */
     static constexpr float monoMonitorGain = 0.70710678f;
@@ -133,12 +136,13 @@ public:
         the track's channel strip. Main's input never goes back to the mixer (it is the mixer's own mix:
         that would be a loop); it is only passed to the monitor output, when chosen there and `liveMain` is on (whatever
         `monitoring` says).
+        `separateMonitor`: two cleared channels for the monitor signal while it goes to another device (separateDevice).
         With `monitoring` on, a track that changes route is cross-faded over about 5 ms; with it off the playback
         starts and stops at once. A muted or not soloed track is silent. */
     void process (const float* const* inputs, int numInputChannels,
                   float* const* outputs, int numOutputChannels, int numSamples,
                   juce::int64 position, bool playing, bool monitoring, const CaptureEngine& capture,
-                  bool liveMain = true) noexcept;
+                  bool liveMain = true, float* const* separateMonitor = nullptr) noexcept;
 
     /** Playback only (no input monitoring). */
     void process (float* const* outputs, int numOutputChannels, int numSamples,

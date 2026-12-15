@@ -5,6 +5,7 @@
 #include <vector>
 #include "engine/CaptureEngine.h"
 #include "engine/DeviceProfile.h"
+#include "engine/MonitorOutput.h"
 #include "engine/PlaybackEngine.h"
 #include "engine/SetupCheck.h"
 #include "transport/Transport.h"
@@ -47,6 +48,8 @@ public:
     juce::AudioDeviceManager& getDeviceManager() noexcept { return deviceManager; }
     CaptureEngine& getCapture() noexcept    { return capture; }
     PlaybackEngine& getPlayback() noexcept  { return playback; }
+    /** The separate device for listening (the computer's speakers, a headset). */
+    MonitorOutput& getMonitorOutput() noexcept { return monitorOutput; }
 
     /** Message thread. The device that is open now (open == false when there is none). */
     DeviceInfo getDeviceInfo() const;
@@ -72,6 +75,9 @@ private:
     juce::AudioDeviceManager deviceManager;
     CaptureEngine capture;
     PlaybackEngine playback;
+    MonitorOutput monitorOutput;
+    static constexpr int monitorBlock = 8192;      // the largest block that the separate monitor device gets
+    std::vector<float> monitorBuffer[2];
     const DeviceProfile* profile = &DeviceProfile::get (Model::model12);
     std::atomic<bool> inputMonitoring { true };
     std::atomic<bool> liveMain { true };

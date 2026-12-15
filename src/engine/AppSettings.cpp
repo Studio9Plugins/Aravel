@@ -62,6 +62,9 @@ void AppSettings::setMainOutput (Model model, int choice)
 int AppSettings::getMonitorOutput() const            { return juce::jlimit (0, 32, props->getIntValue ("monitorOutput", 0)); }
 void AppSettings::setMonitorOutput (int choice)       { props->setValue ("monitorOutput", juce::jlimit (0, 32, choice)); }
 
+juce::String AppSettings::getMonitorDevice() const            { return props->getValue ("monitorDevice"); }
+void AppSettings::setMonitorDevice (const juce::String& name)  { props->setValue ("monitorDevice", name); }
+
 double AppSettings::getMonitorLevelDb() const
 {
     return juce::jlimit (minMonitorLevelDb, 0.0, props->getDoubleValue ("monitorLevelDb", -6.0));

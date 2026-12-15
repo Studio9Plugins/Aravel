@@ -9,6 +9,7 @@
 #include "project/Project.h"
 #include "project/ProjectFile.h"
 #include "transport/InternalTransport.h"
+#include "ui/MonitorButton.h"
 #include "ui/PanelSplitter.h"
 #include "ui/SongTemplateMenu.h"
 #include "ui/ExportMainMixComponent.h"
@@ -112,6 +113,9 @@ private:
     void duplicateSelectedClip();
     void applyMainOutput();
     void applyMonitor();                           // the monitor output and level from the settings
+    void chooseMonitor (const juce::String& device, int pair);   // a separate device, or (device "") a pair of the mixer's device, 0 = off
+    void showMonitorMenu();
+    void refreshMonitorButton();
     void refreshDeviceChannels();
     void performUndo();
     void performRedo();
@@ -155,6 +159,9 @@ private:
 
     Logo logo;
     juce::Label deviceLabel;
+    MonitorButton monitorButton;          // under the device label: where the monitor plays, and the menu to change it
+    MonitorOutput::State lastMonitorState = MonitorOutput::State::off;
+    int monitorTick = 0;
     // Header toolbar, left to right: Undo | Redo | | Snap on/off | Grid size | | Copy | Paste | Duplicate | Delete | Split | Merge | |
     // Zoom in | Zoom out | Zoom fit. The buttons show pictures (Resources/assets) and have tooltips; the Snap
     // button's state picks its picture.

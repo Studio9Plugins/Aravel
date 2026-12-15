@@ -244,7 +244,7 @@ bool PlaybackEngine::readRing (Track& t, juce::int64 start, int n, float* const*
 void PlaybackEngine::process (const float* const* inputs, int numInputChannels,
                               float* const* outputs, int numOutputChannels, int numSamples,
                               juce::int64 position, bool playing, bool monitoring, const CaptureEngine& capture,
-                              bool liveMain) noexcept
+                              bool liveMain, float* const* separateMonitor) noexcept
 {
     bool anySolo = false;
     for (auto& t : tracks)
@@ -259,7 +259,15 @@ void PlaybackEngine::process (const float* const* inputs, int numInputChannels,
     {
         const int mon0 = monitorChannel.load (std::memory_order_relaxed);
 
-        if (mon0 >= profile->usbOutputs && mon0 + 2 <= numOutputChannels
+        if (mon0 == separateDevice)
+        {
+            if (separateMonitor != nullptr)
+            {
+                mon[0] = separateMonitor[0];
+                mon[1] = separateMonitor[1];
+            }
+        }
+        else if (mon0 >= profile->usbOutputs && mon0 + 2 <= numOutputChannels
             && outputs[mon0] != nullptr && outputs[mon0 + 1] != nullptr)
         {
             mon[0] = outputs[mon0];

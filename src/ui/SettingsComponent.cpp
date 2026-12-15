@@ -37,16 +37,20 @@ public:
                 callbacks.setMainOutput (mainOutBox.getSelectedId() - 1);
         };
         monitorOutLabel.setText ("Monitor output", juce::dontSendNotification);
-        monitorOutBox.onChange = [this] { monitorChanged(); };
+        monitorOutBox.onChange = [this] { monitorChosen(); };
         monitorLevel.setSliderStyle (juce::Slider::LinearHorizontal);
         monitorLevel.setTextBoxStyle (juce::Slider::TextBoxRight, false, 64, 22);
         monitorLevel.setRange (AppSettings::minMonitorLevelDb, 0.0, 0.5);
         monitorLevel.setTextValueSuffix (" dB");
         monitorLevel.setValue (settings.getMonitorLevelDb(), juce::dontSendNotification);
-        monitorLevel.onValueChange = [this] { monitorChanged(); };
-        monitorOutNote.setText ("Listen on a stereo pair after the mixer's own outputs, such as the Mac's speakers (on macOS: an Aggregate "
-                                "Device from Audio MIDI Setup, with the mixer first). It plays the tracks whose headphone button is on in "
-                                "the track list, whatever their mute and solo; none on: silence. The mixer is not changed.",
+        monitorLevel.onValueChange = [this]
+        {
+            if (callbacks.setMonitorLevel != nullptr)
+                callbacks.setMonitorLevel (monitorLevel.getValue());
+        };
+        monitorOutNote.setText ("Where you listen besides the mixer: the computer's speakers, a headset or another interface (also in the "
+                                "menu at the top right of the main window). It plays the tracks whose headphone button is on, whatever their "
+                                "mute and solo; none on: silence. The mixer is not changed.",
                                 juce::dontSendNotification);
         styleNote (monitorOutNote);
 
@@ -127,19 +131,33 @@ public:
                                  juce::dontSendNotification);
         channelsWarning.setVisible (hint.isNotEmpty());
 
-        // The monitor pairs that the device has now; the saved one is kept (and marked) when it has not.
+        // Off, the devices to listen on, then the pairs that the mixer's device has after the mixer's outputs. The chosen one
+        // is kept (and marked) while it is not there.
         {
             const auto& profile = DeviceProfile::get (model);
-            const int saved = settings.getMonitorOutput();
+            const auto device = settings.getMonitorDevice();
+            const int pair = settings.getMonitorOutput();
             const int available = info.open ? profile.getNumMonitorChoices (info.activeOutputs) : 1;
 
+            monitorDevices = engine.getMonitorOutput().getDeviceNames();
             monitorOutBox.clear (juce::dontSendNotification);
+            monitorOutBox.addItem ("Off", 1);
 
-            for (int choice = 0; choice < juce::jmax (available, saved + 1); ++choice)
+            const bool missing = device.isNotEmpty() && ! monitorDevices.contains (device);
+
+            if (missing)
+                monitorDevices.add (device);
+
+            for (int i = 0; i < monitorDevices.size(); ++i)
+                monitorOutBox.addItem (monitorDevices[i] + (missing && i == monitorDevices.size() - 1 ? " (not available)" : ""),
+                                       firstMonitorDeviceId + i);
+
+            for (int choice = 1; choice < juce::jmax (available, pair + 1); ++choice)
                 monitorOutBox.addItem (profile.getMonitorLabel (choice) + (choice >= available ? " (not on this device)" : ""), choice + 1);
 
-            monitorOutBox.setSelectedId (saved + 1, juce::dontSendNotification);
-            monitorLevel.setEnabled (saved > 0);
+            monitorOutBox.setSelectedId (device.isNotEmpty() ? firstMonitorDeviceId + monitorDevices.indexOf (device) : pair + 1,
+                                         juce::dontSendNotification);
+            monitorLevel.setEnabled (device.isNotEmpty() || pair > 0);
         }
 
         const bool manual = settings.getLatencyAuto() == false;
@@ -210,13 +228,13 @@ private:
         l.setJustificationType (juce::Justification::topLeft);
     }
 
-    void monitorChanged()
+    void monitorChosen()
     {
-        const int choice = juce::jmax (0, monitorOutBox.getSelectedId() - 1);
-        monitorLevel.setEnabled (choice > 0);
+        const int id = monitorOutBox.getSelectedId();
 
-        if (callbacks.setMonitor != nullptr)
-            callbacks.setMonitor (choice, monitorLevel.getValue());
+        if (id > 0 && callbacks.setMonitor != nullptr)   // (this refreshes the page)
+            callbacks.setMonitor (id >= firstMonitorDeviceId ? monitorDevices[id - firstMonitorDeviceId] : juce::String(),
+                                  id >= firstMonitorDeviceId ? 0 : id - 1);
     }
 
     void commitManual()
@@ -240,6 +258,8 @@ private:
     juce::ComboBox mainOutBox, latencyModeBox, monitorOutBox;
     juce::Label monitorOutLabel, monitorOutNote;
     juce::Slider monitorLevel;
+    static constexpr int firstMonitorDeviceId = 1000;
+    juce::StringArray monitorDevices;      // the items from firstMonitorDeviceId on
     juce::TextEditor manualEditor;
     juce::TextButton runCheckButton { "Run setup check" };
 };
@@ -533,12 +553,14 @@ SettingsComponent::SettingsComponent (AudioEngine& e, AppSettings& s, Model mode
     addAndMakeVisible (tabs);
 
     engine.getDeviceManager().addChangeListener (this);
+    engine.getMonitorOutput().addChangeListener (this);
     setSize (640, 830);
 }
 
 SettingsComponent::~SettingsComponent()
 {
     engine.getDeviceManager().removeChangeListener (this);
+    engine.getMonitorOutput().removeChangeListener (this);
 }
 
 void SettingsComponent::refresh()

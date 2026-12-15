@@ -198,7 +198,14 @@ How it fits the TASCAM mixers (all models): the analog input, after A/D conversi
 
 ## Monitor output
 
-To listen somewhere else than the mixer, for example on the computer's speakers, choose a **Monitor output** (Settings > Device): a stereo pair *after* the mixer's own USB outputs, with its own level (-60 to 0 dB, default -6 dB). The mixer gets exactly what it got before. A mono track plays on both sides, 3 dB down on each, so that it is balanced with the stereo tracks. While the device has that pair, every track header shows a **headphone** (listen) button next to R / M / S:
+To listen somewhere else than the mixer, click the **monitor device** at the top right of the main window (or Settings > Device > Monitor output) and choose one of this computer's outputs: the speakers, a headset, another audio interface. This works on macOS, Windows (the mixer on ASIO, the monitor on Windows Audio) and Linux (ALSA), and can be changed at any time, also while playing or recording: the mixer gets exactly what it got before and is never interrupted.
+
+- The list follows devices that are plugged in and out (on Linux: when the menu is opened). When the chosen device is unplugged the monitor is silent, it never jumps to another device; when the device is back it plays again.
+- The monitor has its own level (Settings, -60 to 0 dB, default -6 dB). A mono track plays on both sides, 3 dB down on each, so that it is balanced with the stereo tracks.
+- Two devices never run at exactly the same speed. Aravel keeps them in step by resampling the monitor signal (never the mixer's signal or a recording). This adds about two audio buffers of delay: good for listening, not for playing along. Bluetooth headsets add a delay of their own.
+- The mixer itself is not in the list, because its own mix would go back into it (feedback). On macOS Aggregate Devices are left out too, as they may contain the mixer.
+
+While there is a monitor, every track header shows a **headphone** (listen) button next to R / M / S:
 
 - The monitor plays **exactly the tracks whose headphone is on**, after their channel strips, whatever their Mute and Solo. So a track can be muted on the mixer and still be heard on the speakers. No headphone on: silence.
 - **Main** is on by default. It plays the mixer's **live main mix** (whatever the Input monitoring setting), and its recording while the transport plays, if it has one. The live mix only goes to the monitor output, never back to the mixer. It already contains the other tracks, so use Main alone or the other tracks without it.
@@ -206,7 +213,7 @@ To listen somewhere else than the mixer, for example on the computer's speakers,
 
 During a real-time export the monitor plays only Main's recording, if Main's headphone is on.
 
-The app opens one audio device, so the extra pair must belong to it. On macOS make an **Aggregate Device** in Audio MIDI Setup: add the mixer **first** (so its channels keep their numbers and it is the clock source), then the Mac's speakers or another interface, with Drift Correction on for that one, and choose the Aggregate Device in Settings. With a Model 12 the speakers become outputs 11/12 (Model 16: 15/16, Model 24: 23/24): choose **Out 11/12** as the monitor output and make sure those channels are active in the device list. Windows (ASIO) cannot combine two devices, so there it is of no use for now.
+If the mixer's own device has more outputs than the mixer (a macOS Aggregate Device with the mixer **first**), its extra pairs are in the menu as well, for example **Out 11/12** with a Model 12. macOS then keeps the devices in step, with less delay.
 
 ## How it works with the mixer
 

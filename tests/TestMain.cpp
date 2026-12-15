@@ -16,6 +16,7 @@
 #include "engine/WavWriter.h"
 #include "engine/CaptureEngine.h"
 #include "engine/PlaybackEngine.h"
+#include "engine/MonitorLink.h"
 #include "project/Project.h"
 #include "project/ProjectFile.h"
 #include "project/StripPreset.h"
@@ -488,6 +489,215 @@ struct SetupCheckTests : public juce::UnitTest
     }
 };
 
+struct MonitorLinkTests : public juce::UnitTest
+{
+    MonitorLinkTests() : juce::UnitTest ("MonitorLink", "ts9") {}
+
+    struct Setup
+    {
+        double sourceRate = 48000.0, sinkRate = 48000.0;
+        double drift = 0.0;                  // the source's clock runs this much faster than the sink's
+        int sourceBlock = 512, sinkBlock = 512;
+        double jitter = 0.0;                 // seconds: each callback is late by up to this much
+        double seconds = 60.0;
+        double stallAt = -1.0, stallFor = 0.0;   // the source stands still
+    };
+
+    struct Result
+    {
+        std::vector<float> left, right;
+        int underruns = 0;
+        double ppm = 0.0, latencyMs = 0.0;
+    };
+
+    /** Two simulated devices with their own clocks. Left: a 1 kHz sine (amplitude 0.5), right: a constant 0.25. */
+    static Result simulate (MonitorLink& link, const Setup& s)
+    {
+        Result r;
+        link.prepare (s.sourceRate, s.sinkRate);
+
+        juce::Random random (1234);
+        std::vector<float> inL ((size_t) s.sourceBlock), inR ((size_t) s.sourceBlock, 0.25f);
+        std::vector<float> outL ((size_t) s.sinkBlock), outR ((size_t) s.sinkBlock);
+        juce::int64 produced = 0, consumed = 0;
+        double offset = 0.0;
+        const double start = 5000.0;         // a computer that has been on for a while
+
+        for (;;)
+        {
+            const double sourceDue = (double) (produced + s.sourceBlock) / (s.sourceRate * (1.0 + s.drift)) + offset;
+            const double sinkDue = (double) consumed / s.sinkRate + 0.0037;
+
+            if (juce::jmin (sourceDue, sinkDue) > s.seconds)
+                break;
+
+            if (sourceDue <= sinkDue)
+            {
+                for (int i = 0; i < s.sourceBlock; ++i)
+                    inL[(size_t) i] = (float) (0.5 * std::sin (juce::MathConstants<double>::twoPi * 1000.0
+                                                                 * std::fmod ((double) (produced + i) / s.sourceRate, 1.0)));
+
+                link.push (inL.data(), inR.data(), s.sourceBlock, start + sourceDue + s.jitter * random.nextDouble());
+                produced += s.sourceBlock;
+
+                if (s.stallAt >= 0.0 && offset == 0.0 && sourceDue >= s.stallAt)
+                    offset = s.stallFor;
+            }
+            else
+            {
+                link.pull (outL.data(), outR.data(), s.sinkBlock, start + sinkDue + s.jitter * random.nextDouble());
+                r.left.insert (r.left.end(), outL.begin(), outL.end());
+                r.right.insert (r.right.end(), outR.begin(), outR.end());
+                consumed += s.sinkBlock;
+            }
+        }
+
+        r.underruns = link.getUnderrunCount();
+        r.ppm = link.getCorrectionPpm();
+        r.latencyMs = link.getLatencyMs();
+        return r;
+    }
+
+    /** How far the signal is from a pure sine (noise and distortion, dB below the sine), over 0.1 s. */
+    static double residualDb (const std::vector<float>& v, int from, double rate, double expectedHz)
+    {
+        const int n = (int) (rate * 0.1);
+        double best = 0.0;
+
+        for (int step = -40; step <= 40; ++step)     // the pitch follows the correction: find it
+        {
+            const double w = juce::MathConstants<double>::twoPi * expectedHz * (1.0 + step * 10.0e-6) / rate;
+            double ss = 0, cc = 0, sc = 0, sx = 0, cx = 0, xx = 0;
+
+            for (int i = 0; i < n; ++i)
+            {
+                const double s = std::sin (w * i), c = std::cos (w * i), x = v[(size_t) (from + i)];
+                ss += s * s; cc += c * c; sc += s * c; sx += s * x; cx += c * x; xx += x * x;
+            }
+
+            const double det = ss * cc - sc * sc;
+            const double a = (sx * cc - cx * sc) / det, b = (cx * ss - sx * sc) / det;
+            const double residual = juce::jmax (1.0e-20, xx - a * sx - b * cx);
+            best = juce::jmax (best, 10.0 * std::log10 (xx / residual));
+        }
+
+        return best;
+    }
+
+    void expectClean (const Result& r, const Setup& s, double minimumDb = 60.0)
+    {
+        const int from = (int) (s.sinkRate * 1.0);   // playing steadily after a second
+
+        expectEquals (r.underruns, 0);
+
+        // The constant on the right shows every gap and every click; the sine on the left shows every jump in time.
+        float low = 1.0f, high = -1.0f, largestStep = 0.0f;
+
+        for (size_t i = (size_t) from; i < r.right.size(); ++i)
+        {
+            low = juce::jmin (low, r.right[i]);
+            high = juce::jmax (high, r.right[i]);
+            largestStep = juce::jmax (largestStep, std::abs (r.left[i] - r.left[i - 1]));
+        }
+
+        expectWithinAbsoluteError (low, 0.25f, 1.0e-5f);
+        expectWithinAbsoluteError (high, 0.25f, 1.0e-5f);
+        expect (largestStep <= (float) (0.5 * juce::MathConstants<double>::twoPi * 1000.0 / s.sinkRate) * 1.01f);
+
+        const double last = (double) r.left.size() - s.sinkRate * 0.2;
+        expectGreaterThan (residualDb (r.left, (int) last, s.sinkRate, 1000.0), minimumDb);
+    }
+
+    void runTest() override
+    {
+        auto link = std::make_unique<MonitorLink>();
+
+        beginTest ("equal clocks: the signal comes through clean, a short moment later");
+        {
+            Setup s;
+            const auto r = simulate (*link, s);
+            expectClean (r, s, 90.0);
+            expectLessThan (std::abs (r.ppm), 1.0);
+            expectGreaterThan (r.latencyMs, 20.0);
+            expectLessThan (r.latencyMs, 30.0);                        // 512 + 512 samples and 5 ms
+        }
+
+        beginTest ("clocks that drift apart for 20 minutes: no gap, and the correction finds the difference");
+        {
+            for (const double drift : { 200.0e-6, -200.0e-6 })         // far more than real devices: 14 000 samples in all
+            {
+                Setup s;
+                s.drift = drift;
+                s.seconds = 1200.0;
+                s.sinkBlock = 480;
+                const auto r = simulate (*link, s);
+                expectClean (r, s);
+                expectWithinAbsoluteError (r.ppm, drift * 1.0e6, 10.0);
+            }
+        }
+
+        beginTest ("different sample rates and block sizes, callbacks up to 2 ms late");
+        {
+            for (const double source : { 44100.0, 48000.0 })
+                for (const double sink : { 44100.0, 48000.0, 96000.0 })
+                    for (const int block : { 64, 441, 1024 })
+                    {
+                        Setup s;
+                        s.sourceRate = source;
+                        s.sinkRate = sink;
+                        s.sourceBlock = 256;
+                        s.sinkBlock = block;
+                        s.drift = 50.0e-6;
+                        s.jitter = 0.002;
+                        s.seconds = 60.0;
+                        expectClean (simulate (*link, s), s, 50.0);
+                    }
+        }
+
+        beginTest ("the source stops and comes back: silence without a click, then sound again");
+        {
+            Setup s;
+            s.seconds = 20.0;
+            s.stallAt = 8.0;
+            s.stallFor = 3.0;
+            const auto r = simulate (*link, s);
+
+            expectEquals (r.right[(size_t) (10.0 * 48000.0)], 0.0f);
+            expectWithinAbsoluteError (r.right[(size_t) (7.5 * 48000.0)], 0.25f, 1.0e-5f);
+            expectWithinAbsoluteError (r.right[(size_t) (12.0 * 48000.0)], 0.25f, 1.0e-5f);
+
+            float largestStep = 0.0f;
+            for (size_t i = 1; i < r.right.size(); ++i)
+                largestStep = juce::jmax (largestStep, std::abs (r.right[i] - r.right[i - 1]));
+
+            expectLessThan (largestStep, 0.25f / 200.0f);              // faded over about 5 ms
+        }
+
+        beginTest ("nobody pulls for a long time: the first sound afterwards is new, not old");
+        {
+            link->prepare (48000.0, 48000.0);
+            std::vector<float> oldSound (512, 0.9f), newSound (512, 0.1f), l (512), r (512);
+            double now = 100.0;
+
+            for (int i = 0; i < 1000; ++i, now += 512.0 / 48000.0)     // 10 s: far more than the buffer holds
+                link->push (oldSound.data(), oldSound.data(), 512, now);
+
+            float peak = 0.0f;
+            for (int i = 0; i < 100; ++i, now += 512.0 / 48000.0)
+            {
+                link->pull (l.data(), r.data(), 512, now);
+                link->push (newSound.data(), newSound.data(), 512, now + 0.001);
+                for (const float v : l) peak = juce::jmax (peak, v);
+            }
+
+            expectWithinAbsoluteError (l[511], 0.1f, 1.0e-5f);
+            expectLessThan (peak, 0.11f);
+        }
+    }
+};
+
+static MonitorLinkTests monitorLinkTests;
+
 struct AppSettingsTests : public juce::UnitTest
 {
     AppSettingsTests() : juce::UnitTest ("AppSettings", "ts9") {}
@@ -512,6 +722,7 @@ struct AppSettingsTests : public juce::UnitTest
             expectWithinAbsoluteError (s.getLatencyMs(), 0.0, 1.0e-9);
             expect (s.getAudioDeviceState() == nullptr);
             expectEquals (s.getMonitorOutput(), 0);
+            expect (s.getMonitorDevice().isEmpty());
             expectWithinAbsoluteError (s.getMonitorLevelDb(), -6.0, 1.0e-9);
         }
 
@@ -521,12 +732,14 @@ struct AppSettingsTests : public juce::UnitTest
             {
                 AppSettings s (monitorFile);
                 s.setMonitorOutput (1);
+                s.setMonitorDevice (juce::String::fromUTF8 ("Haut-parleurs \xc3\xa9"));
                 s.setMonitorLevelDb (-12.5);
                 s.save();
             }
 
             AppSettings s (monitorFile);
             expectEquals (s.getMonitorOutput(), 1);
+            expectEquals (s.getMonitorDevice(), juce::String::fromUTF8 ("Haut-parleurs \xc3\xa9"));
             expectWithinAbsoluteError (s.getMonitorLevelDb(), -12.5, 1.0e-9);
         }
 
@@ -1867,6 +2080,33 @@ struct PlaybackTests : public juce::UnitTest
             expectEquals (out[2][0], 0.0f);
             expectEquals (out[10][0], 0.0f);
             pb.setMuted (2, false);
+
+            // A separate device: the signal goes to its own buffer, and no output of the mixer's device changes.
+            pb.setMonitorTracks ((1u << 2) | (1u << 6));
+            pb.setMonitor (PlaybackEngine::separateDevice, 0.5f);
+            std::vector<float> sepL (512), sepR (512);
+            float* const separate[2] = { sepL.data(), sepR.data() };
+
+            for (int k = 0; k < 3; ++k)
+            {
+                for (auto& o : out) std::fill (o.begin(), o.end(), 0.0f);
+                std::fill (sepL.begin(), sepL.end(), 0.0f);
+                std::fill (sepR.begin(), sepR.end(), 0.0f);
+                pb.process (ins, 12, outs, 12, 512, 0, false, true, cap, true, separate);
+            }
+
+            expectWithinAbsoluteError (sepL[0], 0.5f * (0.03f * mono + 0.07f), 0.0001f);
+            expectWithinAbsoluteError (sepR[511], 0.5f * (0.03f * mono + 0.08f), 0.0001f);
+            for (int i = 0; i < 10; ++i)
+                expectWithinAbsoluteError (out[(size_t) i][0], 0.01f * (float) (i + 1), 0.0001f);
+            expectEquals (out[10][0], 0.0f);
+            run (12);                                             // the device is not there now: nothing happens
+            expectEquals (out[10][0], 0.0f);
+
+            for (const char* name : { "Model 12", "TASCAM Model 24", "Model Mixer ASIO", "Line (Model Mixer)" })
+                expect (DeviceProfile::isMixerName (name));
+            for (const char* name : { "MacBook Pro Speakers", "MiniFuse 2", "Headset (WH-1000XM4)" })
+                expect (! DeviceProfile::isMixerName (name));
 
             pb.setMonitorTracks (0xffu);
             pb.setMonitor (8, 1.0f);                              // a pair of the mixer's own outputs: refused, 9/10 as usual
