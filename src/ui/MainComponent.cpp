@@ -96,6 +96,11 @@ MainComponent::MainComponent()
     addAndMakeVisible (zoomOutButton);
     addAndMakeVisible (zoomFitButton);
 
+    monitorButton.setTooltip ("Monitor: where you listen besides the mixer (speakers, headset ...). The headphone buttons of the tracks choose what plays there");
+    monitorButton.setWantsKeyboardFocus (false);
+    monitorButton.onClick = [this] { showMonitorMenu(); };
+    addAndMakeVisible (monitorButton);
+
     for (auto* separator : { &separatorHistory, &separatorPunch, &separatorSnap, &separatorClips, &separatorZoom })
         addAndMakeVisible (*separator);
 
@@ -245,11 +250,13 @@ MainComponent::MainComponent()
     trackArea.rebuild();
 
     const auto savedDevice = settings.getAudioDeviceState();
-    const auto error = engine.initialise (DeviceProfile::maxUsbInputs, DeviceProfile::maxUsbOutputs,
+    const auto error = engine.initialise (DeviceProfile::maxUsbInputs, DeviceProfile::maxDeviceOutputs,
                                           project.profile(), savedDevice.get());
     engine.getDeviceManager().addChangeListener (this);
+    engine.getMonitorOutput().addChangeListener (this);
 
     applyMainOutput();
+    applyMonitor();
     updateDeviceLabel();
     updateDiskInfo();
     stripPanel.setTrack (project.getTrack (0), project.profile());
@@ -281,17 +288,25 @@ MainComponent::~MainComponent()
     setupCheckWindow.reset();
     settingsWindow.reset();
     engine.getDeviceManager().removeChangeListener (this);
+    engine.getMonitorOutput().removeChangeListener (this);
     stopRecording();
     settings.save();
 }
 
-void MainComponent::changeListenerCallback (juce::ChangeBroadcaster*)
+void MainComponent::changeListenerCallback (juce::ChangeBroadcaster* source)
 {
+    if (source == &engine.getMonitorOutput())
+    {
+        refreshMonitorButton();   // a device was plugged in or out
+        return;
+    }
+
     // The device, sample rate or buffer size changed in Settings: remember the choice.
     const auto state = engine.getDeviceManager().createStateXml();
     settings.setAudioDeviceState (state.get());
     settings.save();
     updateDeviceLabel();
+    applyMonitor();   // the new device may or may not have the monitor pair
 }
 
 int MainComponent::getLatencySamples() const
@@ -307,6 +322,114 @@ void MainComponent::setMainOutputChoice (int choice)
     settings.setMainOutput (project.getModel(), choice);
     settings.save();
     applyMainOutput();
+}
+
+void MainComponent::applyMonitor()
+{
+    const double db = settings.getMonitorLevelDb();
+    const float gain = db <= AppSettings::minMonitorLevelDb ? 0.0f : juce::Decibels::decibelsToGain ((float) db);
+    // A separate device (speakers, a headset), or a pair that the mixer's own device has after the mixer's outputs.
+    const auto device = settings.getMonitorDevice();
+    const int channel = device.isNotEmpty() ? PlaybackEngine::separateDevice
+                                            : project.profile().getMonitorChannel (settings.getMonitorOutput());
+
+    auto& monitor = engine.getMonitorOutput();
+    monitor.update (engine.getDeviceManager().getAudioDeviceSetup().outputDeviceName);
+    engine.getPlayback().setMonitor (channel, gain);
+    monitor.setDevice (device);
+
+    // The headphone buttons are shown while there is a monitor: a chosen device (also while it is unplugged), or a pair
+    // that the open device really has.
+    const auto info = engine.getDeviceInfo();
+    trackArea.setMonitorOn (device.isNotEmpty() || (channel >= 0 && info.open && channel + 2 <= info.activeOutputs));
+    refreshMonitorButton();
+}
+
+void MainComponent::chooseMonitor (const juce::String& device, int pair)
+{
+    settings.setMonitorDevice (device);
+    settings.setMonitorOutput (device.isNotEmpty() ? 0 : pair);
+    settings.save();
+    applyMonitor();
+
+    if (settingsWindow != nullptr)
+        if (auto* content = dynamic_cast<SettingsComponent*> (settingsWindow->getContentComponent()))
+            content->refresh();
+}
+
+void MainComponent::refreshMonitorButton()
+{
+    const auto& monitor = engine.getMonitorOutput();
+    const auto state = monitor.getState();
+    const auto device = monitor.getDevice();
+
+    if (device.isNotEmpty())
+    {
+        const bool ok = state == MonitorOutput::State::playing;
+        monitorButton.setContent (ok ? device : device + (state == MonitorOutput::State::failed ? " (cannot be opened)" : " (not available)"),
+                                  ok ? MonitorButton::Look::on : MonitorButton::Look::problem);
+    }
+    else
+    {
+        const int pair = settings.getMonitorOutput();
+        const auto info = engine.getDeviceInfo();
+        const int channel = project.profile().getMonitorChannel (pair);
+        const bool there = channel >= 0 && info.open && channel + 2 <= info.activeOutputs;
+
+        monitorButton.setContent (pair == 0 ? juce::String ("Monitor off")
+                                            : project.profile().getMonitorLabel (pair) + (there ? "" : " (not on this device)"),
+                                  pair == 0 ? MonitorButton::Look::off : there ? MonitorButton::Look::on : MonitorButton::Look::problem);
+    }
+
+    if (state != lastMonitorState)
+    {
+        if (state == MonitorOutput::State::notConnected)
+            infoLabel.setText (device + " is not available: the monitor is silent until it is back", juce::dontSendNotification);
+        else if (state == MonitorOutput::State::failed)
+            infoLabel.setText ("Monitor: " + device + ": " + monitor.getError(), juce::dontSendNotification);
+        else if (state == MonitorOutput::State::playing)
+            infoLabel.setText ("Monitor: " + device, juce::dontSendNotification);
+
+        lastMonitorState = state;
+    }
+}
+
+void MainComponent::showMonitorMenu()
+{
+    auto& monitor = engine.getMonitorOutput();
+    monitor.rescan();
+
+    const auto names = monitor.getDeviceNames();
+    const auto device = settings.getMonitorDevice();
+    const int pair = settings.getMonitorOutput();
+    const auto info = engine.getDeviceInfo();
+
+    juce::PopupMenu menu;
+    menu.addItem ("Off", true, device.isEmpty() && pair == 0, [this] { chooseMonitor ({}, 0); });
+    menu.addSectionHeader ("Listen on");
+
+    for (const auto& name : names)
+        menu.addItem (name, true, name == device, [this, name] { chooseMonitor (name, 0); });
+
+    if (device.isNotEmpty() && ! names.contains (device))
+        menu.addItem (device + " (not available)", false, true, nullptr);
+    else if (names.isEmpty())
+        menu.addItem ("No other audio device found", false, false, nullptr);
+
+    const int pairs = info.open ? project.profile().getNumMonitorChoices (info.activeOutputs) : 1;
+
+    if (pairs > 1)
+    {
+        menu.addSectionHeader ("More outputs of " + info.name);
+
+        for (int choice = 1; choice < pairs; ++choice)
+            menu.addItem (project.profile().getMonitorLabel (choice), true, device.isEmpty() && choice == pair,
+                          [this, choice] { chooseMonitor ({}, choice); });
+    }
+
+    menu.addSeparator();
+    menu.addItem ("Monitor level ...", [this] { openSettings(); });
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (monitorButton).withDeletionCheck (*this));
 }
 
 void MainComponent::mouseDoubleClick (const juce::MouseEvent& e)
@@ -384,6 +507,13 @@ void MainComponent::openSettings()
     SettingsComponent::Callbacks callbacks;
     callbacks.setShowMainTrack = [this] (bool shouldBeShown) { return setMainTrackShown (shouldBeShown); };
     callbacks.setMainOutput = [this] (int choice) { setMainOutputChoice (choice); };
+    callbacks.setMonitor = [this] (const juce::String& device, int pair) { chooseMonitor (device, pair); };
+    callbacks.setMonitorLevel = [this] (double levelDb)
+    {
+        settings.setMonitorLevelDb (levelDb);
+        settings.save();
+        applyMonitor();
+    };
     callbacks.setInputMonitoring = [this] (bool on)
     {
         engine.setInputMonitoring (on);
@@ -510,7 +640,10 @@ void MainComponent::refreshDeviceChannels()
     if (! off.isEmpty())
         infoLabel.setText ("The audio device has " + juce::String (info.activeInputs) + " in / " + juce::String (info.activeOutputs)
                                + " out, the " + project.profile().name + " has " + juce::String (project.profile().usbInputs) + " / "
-                               + juce::String (project.profile().usbOutputs) + ": tracks off: " + off.joinIntoString (", "),
+                               + juce::String (project.profile().usbOutputs) + ": tracks off: " + off.joinIntoString (", ")
+                               + (info.typeName.containsIgnoreCase ("CoreAudio")
+                                  && info.deviceInputs >= 0 && info.deviceInputs < project.profile().usbInputs
+                                      ? juce::String (" (set its format in Audio MIDI Setup, see Settings)") : juce::String()),
                            juce::dontSendNotification);
 }
 
@@ -803,6 +936,7 @@ void MainComponent::stopRecording()
 void MainComponent::syncPlaybackState()
 {
     auto& playback = engine.getPlayback();
+    juce::uint32 listenMask = 0;
 
     for (int i = 0; i < playback.getNumTracks(); ++i)
     {
@@ -819,6 +953,11 @@ void MainComponent::syncPlaybackState()
             playback.setMuted (i, t.muted || ! visible);
             playback.setSoloed (i, t.soloed && visible);
         }
+
+        // The monitor plays the tracks whose headphone is on; during the export only Main's recording, if it is one of them.
+        if (t.monitored && visible && (! exportIsolatesMain || t.isMain))
+            listenMask |= juce::uint32 (1) << i;
+
         auto strip = t.strip;
 
         if (! allStripsOn)
@@ -826,6 +965,9 @@ void MainComponent::syncPlaybackState()
 
         playback.setStripSettings (i, strip);
     }
+
+    engine.setLiveMain (! exportIsolatesMain);
+    playback.setMonitorTracks (listenMask);
 }
 
 void MainComponent::updateRecordingInfo()
@@ -931,6 +1073,10 @@ void MainComponent::resized()
     placeIcon (zoomInButton, 6);
     placeIcon (zoomOutButton, 6);
     placeIcon (zoomFitButton, 16);
+
+    // What is left: the audio device above, the monitor device (as wide as it needs to be read) under it.
+    monitorButton.setBounds (header.removeFromBottom (headerHeight / 2 + 1).withTrimmedBottom (3)
+                                   .removeFromRight (juce::jmin (header.getWidth(), 230)));
     deviceLabel.setBounds (header);
 
     auto footer = b.removeFromBottom (footerHeight).reduced (16, 0);
@@ -1767,6 +1913,12 @@ void MainComponent::timerCallback()
     updateRecordingInfo();
     trackArea.updateMeters();
 
+    if (++monitorTick >= 10)   // three times a second: follows the mixer's device, and reopens a monitor device that stopped
+    {
+        monitorTick = 0;
+        engine.getMonitorOutput().update (engine.getDeviceManager().getAudioDeviceSetup().outputDeviceName);
+    }
+
     if (++diskTick >= 30)
     {
         diskTick = 0;
@@ -2373,6 +2525,7 @@ void MainComponent::applyLoadedProject()
     auto& playback = engine.getPlayback();
 
     applyMainOutput();
+    applyMonitor();      // the monitor pair follows the model's number of outputs
 
     for (int i = 0; i < project.getNumTracks(); ++i)
         playback.setClips (i, project.getTrack (i).clips);

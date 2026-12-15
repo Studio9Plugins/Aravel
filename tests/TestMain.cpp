@@ -16,6 +16,7 @@
 #include "engine/WavWriter.h"
 #include "engine/CaptureEngine.h"
 #include "engine/PlaybackEngine.h"
+#include "engine/MonitorLink.h"
 #include "project/Project.h"
 #include "project/ProjectFile.h"
 #include "project/StripPreset.h"
@@ -58,6 +59,7 @@ struct DeviceProfileTests : public juce::UnitTest
         expectEquals (m24.usbOutputs, 22);
         expectEquals (m24.numTracks, 18);
         expect (m24.usbInputs <= DeviceProfile::maxUsbInputs && m24.usbOutputs <= DeviceProfile::maxUsbOutputs);
+        expect (m24.getMonitorChannel (1) + 2 <= DeviceProfile::maxDeviceOutputs);   // the app opens a monitor pair on every model
         expect (m24.numTracks <= DeviceProfile::maxTracks);
 
         beginTest ("Model 12: tracks 1 to 6 are mono and use the matching USB channel in and out");
@@ -388,6 +390,37 @@ struct SetupCheckTests : public juce::UnitTest
             expect (! setupcheck::checkDevice (DeviceInfo()).front().ok);
         }
 
+        beginTest ("channels hint: enable them in Settings, or fix the device's own format");
+        {
+            DeviceInfo info;
+            info.open = true;
+            info.name = "Model 12";
+            info.typeName = "CoreAudio";
+            info.activeInputs = 12;
+            info.activeOutputs = 10;
+            info.deviceInputs = 12;
+            info.deviceOutputs = 10;
+            expect (setupcheck::channelsHint (info).isEmpty());
+
+            info.activeInputs = 2;          // the device has them, they are just not enabled
+            info.activeOutputs = 2;
+            expect (setupcheck::channelsHint (info).contains ("Enable all channels in Settings"));
+
+            info.deviceInputs = 2;          // macOS sees a 2-channel device: Audio MIDI Setup format
+            info.deviceOutputs = 2;
+            expect (setupcheck::channelsHint (info).contains ("Audio MIDI Setup"));
+            expect (! setupcheck::checkDevice (info)[1].ok);
+            expect (setupcheck::checkDevice (info)[1].text.contains ("Audio MIDI Setup"));
+
+            info.typeName = "ASIO";         // not macOS: no Audio MIDI Setup, point at the mixer mode
+            expect (! setupcheck::channelsHint (info).contains ("Audio MIDI Setup"));
+            expect (setupcheck::channelsHint (info).contains ("DAW mode"));
+
+            info.deviceInputs = -1;         // unknown device channels: the old advice
+            info.deviceOutputs = -1;
+            expect (setupcheck::channelsHint (info).contains ("Enable all channels in Settings"));
+        }
+
         beginTest ("the report names the track to fix and measures the latency");
         {
             DeviceInfo info;
@@ -456,6 +489,215 @@ struct SetupCheckTests : public juce::UnitTest
     }
 };
 
+struct MonitorLinkTests : public juce::UnitTest
+{
+    MonitorLinkTests() : juce::UnitTest ("MonitorLink", "ts9") {}
+
+    struct Setup
+    {
+        double sourceRate = 48000.0, sinkRate = 48000.0;
+        double drift = 0.0;                  // the source's clock runs this much faster than the sink's
+        int sourceBlock = 512, sinkBlock = 512;
+        double jitter = 0.0;                 // seconds: each callback is late by up to this much
+        double seconds = 60.0;
+        double stallAt = -1.0, stallFor = 0.0;   // the source stands still
+    };
+
+    struct Result
+    {
+        std::vector<float> left, right;
+        int underruns = 0;
+        double ppm = 0.0, latencyMs = 0.0;
+    };
+
+    /** Two simulated devices with their own clocks. Left: a 1 kHz sine (amplitude 0.5), right: a constant 0.25. */
+    static Result simulate (MonitorLink& link, const Setup& s)
+    {
+        Result r;
+        link.prepare (s.sourceRate, s.sinkRate);
+
+        juce::Random random (1234);
+        std::vector<float> inL ((size_t) s.sourceBlock), inR ((size_t) s.sourceBlock, 0.25f);
+        std::vector<float> outL ((size_t) s.sinkBlock), outR ((size_t) s.sinkBlock);
+        juce::int64 produced = 0, consumed = 0;
+        double offset = 0.0;
+        const double start = 5000.0;         // a computer that has been on for a while
+
+        for (;;)
+        {
+            const double sourceDue = (double) (produced + s.sourceBlock) / (s.sourceRate * (1.0 + s.drift)) + offset;
+            const double sinkDue = (double) consumed / s.sinkRate + 0.0037;
+
+            if (juce::jmin (sourceDue, sinkDue) > s.seconds)
+                break;
+
+            if (sourceDue <= sinkDue)
+            {
+                for (int i = 0; i < s.sourceBlock; ++i)
+                    inL[(size_t) i] = (float) (0.5 * std::sin (juce::MathConstants<double>::twoPi * 1000.0
+                                                                 * std::fmod ((double) (produced + i) / s.sourceRate, 1.0)));
+
+                link.push (inL.data(), inR.data(), s.sourceBlock, start + sourceDue + s.jitter * random.nextDouble());
+                produced += s.sourceBlock;
+
+                if (s.stallAt >= 0.0 && offset == 0.0 && sourceDue >= s.stallAt)
+                    offset = s.stallFor;
+            }
+            else
+            {
+                link.pull (outL.data(), outR.data(), s.sinkBlock, start + sinkDue + s.jitter * random.nextDouble());
+                r.left.insert (r.left.end(), outL.begin(), outL.end());
+                r.right.insert (r.right.end(), outR.begin(), outR.end());
+                consumed += s.sinkBlock;
+            }
+        }
+
+        r.underruns = link.getUnderrunCount();
+        r.ppm = link.getCorrectionPpm();
+        r.latencyMs = link.getLatencyMs();
+        return r;
+    }
+
+    /** How far the signal is from a pure sine (noise and distortion, dB below the sine), over 0.1 s. */
+    static double residualDb (const std::vector<float>& v, int from, double rate, double expectedHz)
+    {
+        const int n = (int) (rate * 0.1);
+        double best = 0.0;
+
+        for (int step = -40; step <= 40; ++step)     // the pitch follows the correction: find it
+        {
+            const double w = juce::MathConstants<double>::twoPi * expectedHz * (1.0 + step * 10.0e-6) / rate;
+            double ss = 0, cc = 0, sc = 0, sx = 0, cx = 0, xx = 0;
+
+            for (int i = 0; i < n; ++i)
+            {
+                const double s = std::sin (w * i), c = std::cos (w * i), x = v[(size_t) (from + i)];
+                ss += s * s; cc += c * c; sc += s * c; sx += s * x; cx += c * x; xx += x * x;
+            }
+
+            const double det = ss * cc - sc * sc;
+            const double a = (sx * cc - cx * sc) / det, b = (cx * ss - sx * sc) / det;
+            const double residual = juce::jmax (1.0e-20, xx - a * sx - b * cx);
+            best = juce::jmax (best, 10.0 * std::log10 (xx / residual));
+        }
+
+        return best;
+    }
+
+    void expectClean (const Result& r, const Setup& s, double minimumDb = 60.0)
+    {
+        const int from = (int) (s.sinkRate * 1.0);   // playing steadily after a second
+
+        expectEquals (r.underruns, 0);
+
+        // The constant on the right shows every gap and every click; the sine on the left shows every jump in time.
+        float low = 1.0f, high = -1.0f, largestStep = 0.0f;
+
+        for (size_t i = (size_t) from; i < r.right.size(); ++i)
+        {
+            low = juce::jmin (low, r.right[i]);
+            high = juce::jmax (high, r.right[i]);
+            largestStep = juce::jmax (largestStep, std::abs (r.left[i] - r.left[i - 1]));
+        }
+
+        expectWithinAbsoluteError (low, 0.25f, 1.0e-5f);
+        expectWithinAbsoluteError (high, 0.25f, 1.0e-5f);
+        expect (largestStep <= (float) (0.5 * juce::MathConstants<double>::twoPi * 1000.0 / s.sinkRate) * 1.01f);
+
+        const double last = (double) r.left.size() - s.sinkRate * 0.2;
+        expectGreaterThan (residualDb (r.left, (int) last, s.sinkRate, 1000.0), minimumDb);
+    }
+
+    void runTest() override
+    {
+        auto link = std::make_unique<MonitorLink>();
+
+        beginTest ("equal clocks: the signal comes through clean, a short moment later");
+        {
+            Setup s;
+            const auto r = simulate (*link, s);
+            expectClean (r, s, 90.0);
+            expectLessThan (std::abs (r.ppm), 1.0);
+            expectGreaterThan (r.latencyMs, 20.0);
+            expectLessThan (r.latencyMs, 30.0);                        // 512 + 512 samples and 5 ms
+        }
+
+        beginTest ("clocks that drift apart for 20 minutes: no gap, and the correction finds the difference");
+        {
+            for (const double drift : { 200.0e-6, -200.0e-6 })         // far more than real devices: 14 000 samples in all
+            {
+                Setup s;
+                s.drift = drift;
+                s.seconds = 1200.0;
+                s.sinkBlock = 480;
+                const auto r = simulate (*link, s);
+                expectClean (r, s);
+                expectWithinAbsoluteError (r.ppm, drift * 1.0e6, 10.0);
+            }
+        }
+
+        beginTest ("different sample rates and block sizes, callbacks up to 2 ms late");
+        {
+            for (const double source : { 44100.0, 48000.0 })
+                for (const double sink : { 44100.0, 48000.0, 96000.0 })
+                    for (const int block : { 64, 441, 1024 })
+                    {
+                        Setup s;
+                        s.sourceRate = source;
+                        s.sinkRate = sink;
+                        s.sourceBlock = 256;
+                        s.sinkBlock = block;
+                        s.drift = 50.0e-6;
+                        s.jitter = 0.002;
+                        s.seconds = 60.0;
+                        expectClean (simulate (*link, s), s, 50.0);
+                    }
+        }
+
+        beginTest ("the source stops and comes back: silence without a click, then sound again");
+        {
+            Setup s;
+            s.seconds = 20.0;
+            s.stallAt = 8.0;
+            s.stallFor = 3.0;
+            const auto r = simulate (*link, s);
+
+            expectEquals (r.right[(size_t) (10.0 * 48000.0)], 0.0f);
+            expectWithinAbsoluteError (r.right[(size_t) (7.5 * 48000.0)], 0.25f, 1.0e-5f);
+            expectWithinAbsoluteError (r.right[(size_t) (12.0 * 48000.0)], 0.25f, 1.0e-5f);
+
+            float largestStep = 0.0f;
+            for (size_t i = 1; i < r.right.size(); ++i)
+                largestStep = juce::jmax (largestStep, std::abs (r.right[i] - r.right[i - 1]));
+
+            expectLessThan (largestStep, 0.25f / 200.0f);              // faded over about 5 ms
+        }
+
+        beginTest ("nobody pulls for a long time: the first sound afterwards is new, not old");
+        {
+            link->prepare (48000.0, 48000.0);
+            std::vector<float> oldSound (512, 0.9f), newSound (512, 0.1f), l (512), r (512);
+            double now = 100.0;
+
+            for (int i = 0; i < 1000; ++i, now += 512.0 / 48000.0)     // 10 s: far more than the buffer holds
+                link->push (oldSound.data(), oldSound.data(), 512, now);
+
+            float peak = 0.0f;
+            for (int i = 0; i < 100; ++i, now += 512.0 / 48000.0)
+            {
+                link->pull (l.data(), r.data(), 512, now);
+                link->push (newSound.data(), newSound.data(), 512, now + 0.001);
+                for (const float v : l) peak = juce::jmax (peak, v);
+            }
+
+            expectWithinAbsoluteError (l[511], 0.1f, 1.0e-5f);
+            expectLessThan (peak, 0.11f);
+        }
+    }
+};
+
+static MonitorLinkTests monitorLinkTests;
+
 struct AppSettingsTests : public juce::UnitTest
 {
     AppSettingsTests() : juce::UnitTest ("AppSettings", "ts9") {}
@@ -479,6 +721,26 @@ struct AppSettingsTests : public juce::UnitTest
             expectEquals (s.getPreRollBars(), 2);                      // 2 bars by default
             expectWithinAbsoluteError (s.getLatencyMs(), 0.0, 1.0e-9);
             expect (s.getAudioDeviceState() == nullptr);
+            expectEquals (s.getMonitorOutput(), 0);
+            expect (s.getMonitorDevice().isEmpty());
+            expectWithinAbsoluteError (s.getMonitorLevelDb(), -6.0, 1.0e-9);
+        }
+
+        beginTest ("the monitor output and level are kept");
+        {
+            const auto monitorFile = dir.getChildFile ("monitor.xml");
+            {
+                AppSettings s (monitorFile);
+                s.setMonitorOutput (1);
+                s.setMonitorDevice (juce::String::fromUTF8 ("Haut-parleurs \xc3\xa9"));
+                s.setMonitorLevelDb (-12.5);
+                s.save();
+            }
+
+            AppSettings s (monitorFile);
+            expectEquals (s.getMonitorOutput(), 1);
+            expectEquals (s.getMonitorDevice(), juce::String::fromUTF8 ("Haut-parleurs \xc3\xa9"));
+            expectWithinAbsoluteError (s.getMonitorLevelDb(), -12.5, 1.0e-9);
         }
 
         beginTest ("values are kept between runs");
@@ -1709,6 +1971,278 @@ struct PlaybackTests : public juce::UnitTest
             pb.shutdown();
         }
 
+        beginTest ("monitor output: the tracks also go to a pair after the mixer's outputs, at the monitor level");
+        {
+            const auto& m12 = DeviceProfile::get (Model::model12);
+            expectEquals (m12.getMonitorChannel (0), -1);
+            expectEquals (m12.getMonitorChannel (1), 10);                // outputs 11/12
+            expectEquals (m12.getMonitorChannel (2), 12);
+            expectEquals (m12.getNumMonitorChoices (10), 1);             // the mixer alone: off only
+            expectEquals (m12.getNumMonitorChoices (12), 2);             // + the Mac's speakers in an Aggregate Device
+            expectEquals (m12.getNumMonitorChoices (13), 2);             // only whole pairs
+            expectEquals (m12.getMonitorLabel (0), juce::String ("Off"));
+            expectEquals (m12.getMonitorLabel (1), juce::String ("Out 11/12"));
+            expectEquals (DeviceProfile::get (Model::model24).getMonitorChannel (1), 22);
+
+            InternalTransport tm;
+            CaptureEngine cap;
+            PlaybackEngine pb (tm);                               // Model 12: 1-6 mono, 7/8 and 9/10 stereo, Main
+            pb.prepare (9, 48000.0, 512);
+
+            std::vector<std::vector<float>> in (12), out (12, std::vector<float> (512, 0.0f));
+            const float* ins[12];
+            float* outs[12];
+            for (int i = 0; i < 12; ++i)
+            {
+                in[(size_t) i].assign (512, 0.01f * (float) (i + 1));   // input n plays n/100
+                ins[i] = in[(size_t) i].data();
+                outs[i] = out[(size_t) i].data();
+            }
+
+            auto run = [&] (int numOutputs)
+            {
+                for (int k = 0; k < 2; ++k)                       // the second block is settled (monitoring fades in)
+                {
+                    for (auto& o : out) std::fill (o.begin(), o.end(), 0.0f);
+                    pb.process (ins, 12, outs, numOutputs, 512, 0, false, true, cap);
+                }
+            };
+
+            const float mono = PlaybackEngine::monoMonitorGain;   // a mono track: -3 dB on each side of the monitor
+            expectWithinAbsoluteError (juce::Decibels::gainToDecibels (mono), -3.0103f, 0.001f);
+
+            run (12);                                             // monitor off: 11/12 silent
+            expectEquals (out[10][0], 0.0f);
+            expectEquals (out[11][0], 0.0f);
+
+            pb.setMonitor (10, 1.0f);
+            run (12);
+            expectEquals (out[10][0], 0.0f);                      // no track chosen: silence, and the mixer as usual
+            expectEquals (out[11][0], 0.0f);
+            expectWithinAbsoluteError (out[0][0], 0.01f, 0.0001f);
+
+            pb.setSoloed (2, true);                               // solo does not choose a track for the monitor
+            run (12);
+            expectEquals (out[10][0], 0.0f);
+            pb.setSoloed (2, false);
+
+            pb.setMonitorTracks (0xffu);                          // all tracks but Main
+            run (12);
+            // Left: mono 1-6 (dual mono) + 7 + 9; right: mono 1-6 + 8 + 10.
+            expectWithinAbsoluteError (out[10][0], 0.21f * mono + 0.07f + 0.09f, 0.0001f);
+            expectWithinAbsoluteError (out[11][0], 0.21f * mono + 0.08f + 0.10f, 0.0001f);
+            expectWithinAbsoluteError (out[0][0], 0.01f, 0.0001f);       // the mixer gets what it always got
+            expectWithinAbsoluteError (out[9][0], 0.10f, 0.0001f);
+
+            pb.setMonitor (10, 0.5f);                             // the level: ramped in the first block, then steady
+            run (12);
+            expectWithinAbsoluteError (out[10][511], 0.5f * (0.21f * mono + 0.16f), 0.0001f);
+            expectWithinAbsoluteError (out[0][0], 0.01f, 0.0001f);       // the mixer outputs do not follow the monitor level
+
+            pb.setMonitor (10, 1.0f);
+            // One track on the monitor: only that one, and the mixer still gets everything.
+            pb.setMonitorTracks (1u << 2);
+            run (12);
+            expectWithinAbsoluteError (out[10][0], 0.03f * mono, 0.0001f);
+            expectWithinAbsoluteError (out[11][0], 0.03f * mono, 0.0001f);
+            for (int i = 0; i < 10; ++i)
+                expectWithinAbsoluteError (out[(size_t) i][0], 0.01f * (float) (i + 1), 0.0001f);
+
+            pb.setMonitorTracks ((1u << 2) | (1u << 6));          // two tracks: their sum, the mixer unchanged
+            run (12);
+            expectWithinAbsoluteError (out[10][0], 0.03f * mono + 0.07f, 0.0001f);
+            expectWithinAbsoluteError (out[11][0], 0.03f * mono + 0.08f, 0.0001f);
+            expectWithinAbsoluteError (out[0][0], 0.01f, 0.0001f);
+            expectWithinAbsoluteError (out[2][0], 0.03f, 0.0001f);
+
+            pb.setMonitorTracks (1u << 6);                        // a stereo track (7/8) keeps its sides
+            run (12);
+            expectWithinAbsoluteError (out[10][0], 0.07f, 0.0001f);
+            expectWithinAbsoluteError (out[11][0], 0.08f, 0.0001f);
+
+            pb.setMonitorTracks (1u << 2);                        // muted on the mixer: still on the monitor
+            pb.setMuted (2, true);
+            run (12);
+            expectEquals (out[2][0], 0.0f);
+            expectWithinAbsoluteError (out[10][0], 0.03f * mono, 0.0001f);
+            pb.setMuted (2, false);
+
+            pb.setSoloed (0, true);                               // another track soloed: the same
+            run (12);
+            expectWithinAbsoluteError (out[0][0], 0.01f, 0.0001f);
+            expectEquals (out[2][0], 0.0f);
+            expectWithinAbsoluteError (out[10][0], 0.03f * mono, 0.0001f);
+            pb.setSoloed (0, false);
+
+            pb.setMonitor (-1, 1.0f);                             // off: the chosen track's mute works as ever
+            pb.setMuted (2, true);
+            run (12);
+            expectEquals (out[2][0], 0.0f);
+            expectEquals (out[10][0], 0.0f);
+            pb.setMuted (2, false);
+
+            // A separate device: the signal goes to its own buffer, and no output of the mixer's device changes.
+            pb.setMonitorTracks ((1u << 2) | (1u << 6));
+            pb.setMonitor (PlaybackEngine::separateDevice, 0.5f);
+            std::vector<float> sepL (512), sepR (512);
+            float* const separate[2] = { sepL.data(), sepR.data() };
+
+            for (int k = 0; k < 3; ++k)
+            {
+                for (auto& o : out) std::fill (o.begin(), o.end(), 0.0f);
+                std::fill (sepL.begin(), sepL.end(), 0.0f);
+                std::fill (sepR.begin(), sepR.end(), 0.0f);
+                pb.process (ins, 12, outs, 12, 512, 0, false, true, cap, true, separate);
+            }
+
+            expectWithinAbsoluteError (sepL[0], 0.5f * (0.03f * mono + 0.07f), 0.0001f);
+            expectWithinAbsoluteError (sepR[511], 0.5f * (0.03f * mono + 0.08f), 0.0001f);
+            for (int i = 0; i < 10; ++i)
+                expectWithinAbsoluteError (out[(size_t) i][0], 0.01f * (float) (i + 1), 0.0001f);
+            expectEquals (out[10][0], 0.0f);
+            run (12);                                             // the device is not there now: nothing happens
+            expectEquals (out[10][0], 0.0f);
+
+            for (const char* name : { "Model 12", "TASCAM Model 24", "Model Mixer ASIO", "Line (Model Mixer)" })
+                expect (DeviceProfile::isMixerName (name));
+            for (const char* name : { "MacBook Pro Speakers", "MiniFuse 2", "Headset (WH-1000XM4)" })
+                expect (! DeviceProfile::isMixerName (name));
+
+            pb.setMonitorTracks (0xffu);
+            pb.setMonitor (8, 1.0f);                              // a pair of the mixer's own outputs: refused, 9/10 as usual
+            run (12);
+            expectWithinAbsoluteError (out[8][0], 0.09f, 0.0001f);
+            expectEquals (out[10][0], 0.0f);
+
+            pb.setMonitor (10, 1.0f);                             // the device has no 11/12 (the mixer alone): no harm
+            run (10);
+            expectWithinAbsoluteError (out[0][0], 0.01f, 0.0001f);
+            expectEquals (out[10][0], 0.0f);
+
+            pb.shutdown();
+        }
+
+        beginTest ("monitor output: Main's recording and live input play there, and the live input never reaches the mixer");
+        {
+            const auto file = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                                  .getChildFile ("ts9_monitor_" + juce::String (juce::Random::getSystemRandom().nextInt (1000000)) + ".wav");
+            writeConstantWav (file, 0.5f, 48000);
+
+            {
+                InternalTransport tm;
+                CaptureEngine cap;
+                PlaybackEngine pb (tm);
+                pb.prepare (9, 48000.0, 512);
+                const int mainTrack = 8;
+
+                Clip clip;
+                clip.file = file;
+                clip.timelineStart = 0;
+                clip.length = 48000;
+                pb.setClips (mainTrack, { clip });
+
+                std::vector<std::vector<float>> out (12, std::vector<float> (512, 0.0f));
+                float* outs[12];
+                for (int i = 0; i < 12; ++i) outs[i] = out[(size_t) i].data();
+
+                auto run = [&]
+                {
+                    for (auto& o : out) std::fill (o.begin(), o.end(), 0.0f);
+                    pb.process (outs, 12, 512, 1000, true, cap);
+                };
+
+                pb.setMonitor (10, 1.0f);                         // nothing chosen: silence
+                run();                                            // (the first block also settles the level)
+                run();
+                expectEquals (out[10][0], 0.0f);
+
+                pb.setMonitorTracks (1u << mainTrack);
+                expect (waitUntil ([&] { return pb.getBufferedUntil (mainTrack) >= 4000; }));
+                run();
+                expectWithinAbsoluteError (out[10][0], 0.5f, 1.0e-5f);
+                expectWithinAbsoluteError (out[11][511], 0.5f, 1.0e-5f);
+                for (int i = 0; i < 10; ++i)
+                    expectEquals (maxAbs (out[(size_t) i], 0, 512), 0.0f);   // never to the mixer
+
+                // The live input of Main (the mixer's mix): only on the monitor, only when nothing recorded is playing.
+                std::vector<std::vector<float>> in (12, std::vector<float> (512, 0.0f));
+                const float* ins[12];
+                for (int i = 0; i < 12; ++i) ins[i] = in[(size_t) i].data();
+                std::fill (in[10].begin(), in[10].end(), 0.2f);
+                std::fill (in[11].begin(), in[11].end(), 0.3f);
+
+                float mixerPeak = 0.0f;                           // the loudest sample on any mixer output so far
+                auto runLive = [&] (bool playing, bool monitoring, bool liveMain = true)
+                {
+                    for (auto& o : out) std::fill (o.begin(), o.end(), 0.0f);
+                    pb.process (ins, 12, outs, 12, 512, 1000, playing, monitoring, cap, liveMain);
+                    for (int i = 0; i < 10; ++i)
+                        mixerPeak = juce::jmax (mixerPeak, maxAbs (out[(size_t) i], 0, 512));
+                };
+
+                for (const bool inputMonitoring : { false, true })   // it does not depend on the input monitoring setting
+                {
+                    runLive (false, inputMonitoring);             // stopped: the live mix
+                    expectWithinAbsoluteError (out[10][511], 0.2f, 1.0e-5f);
+                    expectWithinAbsoluteError (out[11][511], 0.3f, 1.0e-5f);
+
+                    runLive (true, inputMonitoring);              // playing: the recording, at once and without the live mix
+                    expectWithinAbsoluteError (out[10][0], 0.5f, 1.0e-5f);
+                    expectWithinAbsoluteError (out[11][0], 0.5f, 1.0e-5f);
+                }
+
+                runLive (false, true, false);                     // the setup check switches it off (the recording
+                runLive (false, true, false);                     // fades out over 5 ms in the first block)
+                expectEquals (maxAbs (out[10], 0, 512), 0.0f);
+                expectEquals (mixerPeak, 0.0f);                   // nothing ever reached the mixer
+
+                // Main also plays to USB 9/10: that pair gets the recording, never the live mix (a loop).
+                pb.setMainOutput (8);
+                for (int k = 0; k < 3; ++k)
+                {
+                    runLive (false, true);
+                    expectEquals (maxAbs (out[8], 0, 512), 0.0f);
+                    expectEquals (maxAbs (out[9], 0, 512), 0.0f);
+                    expectWithinAbsoluteError (out[10][511], 0.2f, 1.0e-5f);
+
+                    runLive (true, true);
+                    expectWithinAbsoluteError (out[8][0], 0.5f, 1.0e-5f);
+                    expectWithinAbsoluteError (out[8][511], 0.5f, 1.0e-5f);
+                    expectWithinAbsoluteError (out[10][0], 0.5f, 1.0e-5f);
+                }
+
+                pb.setClips (mainTrack, {});                      // nothing recorded on Main: live while playing too
+                runLive (true, true);
+                expectEquals (maxAbs (out[8], 0, 512), 0.0f);
+                runLive (true, true);
+                expectEquals (maxAbs (out[8], 0, 512), 0.0f);
+                expectWithinAbsoluteError (out[10][0], 0.2f, 1.0e-5f);
+
+                pb.setMonitorTracks (0);                          // not chosen: no live mix anywhere
+                runLive (false, true);
+                expectEquals (maxAbs (out[10], 0, 512), 0.0f);
+                pb.setMonitorTracks (1u << mainTrack);
+                pb.setMainOutput (-1);
+                pb.setClips (mainTrack, { clip });
+                expect (waitUntil ([&] { run(); return std::abs (out[10][0] - 0.5f) < 1.0e-5f && std::abs (out[10][511] - 0.5f) < 1.0e-5f; }));
+
+                pb.setMuted (mainTrack, true);                    // a hidden Main is muted: still on the monitor
+                run();
+                expectWithinAbsoluteError (out[10][0], 0.5f, 1.0e-5f);
+                pb.setMuted (mainTrack, false);
+
+                pb.setMonitorTracks (0);                          // nothing chosen, Main soloed: silence
+                pb.setSoloed (mainTrack, true);
+                run();
+                run();
+                expectEquals (maxAbs (out[10], 0, 512), 0.0f);
+
+                pb.shutdown();
+            }
+
+            file.deleteFile();
+        }
+
         beginTest ("the tracks follow the model's profile (Model 24: 18 tracks, Main to 21/22)");
         {
             InternalTransport t24;
@@ -2787,6 +3321,7 @@ struct ProjectFileTests : public juce::UnitTest
         {
             auto& t = p.getTrack (6);   // the stereo pair 7/8
             t.soloed = true;
+            t.monitored = true;
             t.clips.push_back (makeClip (elsewhere, 100, 300, 2));
         }
 
@@ -2808,6 +3343,29 @@ struct ProjectFileTests : public juce::UnitTest
             expect (q.punchEnabled);
             expectEquals (q.name, juce::String ("My Song"));
 
+            for (const auto model : { Model::model12, Model::model16, Model::model24 })   // the headphones: Main by default
+            {
+                const Project fresh (model);
+
+                for (int i = 0; i < fresh.getNumTracks(); ++i)
+                    expect (fresh.getTrack (i).monitored == fresh.getTrack (i).isMain);
+            }
+
+            {
+                // A song from before the monitor output has no "listen": Main is on. A saved "off" stays off.
+                Project old, off;
+                const auto without = text.replace ("\"listen\"", "\"unknownToOldSongs\"");
+                expect (without != text);
+                expect (projectfile::fromJsonString (without, folder, old).ok);
+                expect (old.getTrack (8).monitored);
+                expect (! old.getTrack (6).monitored);
+
+                Project silent;
+                silent.getTrack (8).monitored = false;
+                expect (projectfile::fromJsonString (projectfile::toJsonString (silent, folder, 48000.0), folder, off).ok);
+                expect (! off.getTrack (8).monitored);
+            }
+
             for (int i = 0; i < p.getNumTracks(); ++i)
             {
                 const auto& a = p.getTrack (i);
@@ -2816,6 +3374,7 @@ struct ProjectFileTests : public juce::UnitTest
                 expect (b.recordArmed == a.recordArmed);
                 expect (b.muted == a.muted);
                 expect (b.soloed == a.soloed);
+                expect (b.monitored == a.monitored);
                 expectEquals (b.heightMultiplier, a.heightMultiplier);
                 expect (b.takesExpanded == a.takesExpanded);
                 expectEquals (b.nextTakeNumber, a.nextTakeNumber);
@@ -3017,6 +3576,7 @@ struct ProjectFileTests : public juce::UnitTest
 
             expect (changes ([] (Project& b) { b.getTrack (3).recordArmed = ! b.getTrack (3).recordArmed; }));
             expect (changes ([] (Project& b) { b.getTrack (3).soloed = ! b.getTrack (3).soloed; }));
+            expect (changes ([] (Project& b) { b.getTrack (3).monitored = ! b.getTrack (3).monitored; }));
             expect (changes ([] (Project& b) { b.getTrack (3).heightMultiplier = b.getTrack (3).heightMultiplier == 1 ? 2 : 1; }));
             expect (changes ([] (Project& b) { b.getTrack (3).takesExpanded = ! b.getTrack (3).takesExpanded; }));
             expect (changes ([] (Project& b) { b.getTrack (3).nextTakeNumber += 1; }));

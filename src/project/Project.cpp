@@ -18,6 +18,7 @@ Project::Project (Model projectModel) : model (projectModel)
         t.firstUsbIn = layout.firstUsbIn;
         t.firstUsbOut = layout.firstUsbOut;
         t.isMain = layout.isMain;
+        t.monitored = layout.isMain;   // the monitor output plays the mixer's mix until something else is chosen
     }
 }
 

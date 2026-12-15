@@ -123,6 +123,25 @@ juce::String DeviceProfile::getMainOutputLabel (int choice) const
     return "USB " + juce::String (first + 1) + "/" + juce::String (first + 2);
 }
 
+juce::String DeviceProfile::getMonitorLabel (int choice) const
+{
+    const int first = getMonitorChannel (choice);
+
+    if (first < 0)
+        return "Off";
+
+    return "Out " + juce::String (first + 1) + "/" + juce::String (first + 2);
+}
+
+bool DeviceProfile::isMixerName (const juce::String& deviceName)
+{
+    for (const char* part : { "model 12", "model 16", "model 24", "model mixer", "tascam" })
+        if (deviceName.containsIgnoreCase (part))
+            return true;
+
+    return false;
+}
+
 bool DeviceProfile::isTrackAvailable (int index, int activeInputs, int activeOutputs) const
 {
     const auto& t = getTrack (index);

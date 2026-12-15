@@ -196,6 +196,25 @@ How it fits the TASCAM mixers (all models): the analog input, after A/D conversi
 - **PC:** the channel takes the signal from the USB return: you hear the input through Aravel with the USB send/return latency (about the audio buffer twice). Under about 5 ms that is negligible, so a channel strip with no latency of its own can be used for live mixing too.
 - **MTR:** the channel takes the SD card recorder; the USB return is not heard.
 
+## Monitor output
+
+To listen somewhere else than the mixer, click the **monitor device** at the top right of the main window (or Settings > Device > Monitor output) and choose one of this computer's outputs: the speakers, a headset, another audio interface. This works on macOS, Windows (the mixer on ASIO, the monitor on Windows Audio) and Linux (ALSA), and can be changed at any time, also while playing or recording: the mixer gets exactly what it got before and is never interrupted.
+
+- The list follows devices that are plugged in and out (on Linux: when the menu is opened). When the chosen device is unplugged the monitor is silent, it never jumps to another device; when the device is back it plays again.
+- The monitor has its own level (Settings, -60 to 0 dB, default -6 dB). A mono track plays on both sides, 3 dB down on each, so that it is balanced with the stereo tracks.
+- Two devices never run at exactly the same speed. Aravel keeps them in step by resampling the monitor signal (never the mixer's signal or a recording). This adds about two audio buffers of delay: good for listening, not for playing along. Bluetooth headsets add a delay of their own.
+- The mixer itself is not in the list, because its own mix would go back into it (feedback). On macOS Aggregate Devices are left out too, as they may contain the mixer.
+
+While there is a monitor, every track header shows a **headphone** (listen) button next to R / M / S:
+
+- The monitor plays **exactly the tracks whose headphone is on**, after their channel strips, whatever their Mute and Solo. So a track can be muted on the mixer and still be heard on the speakers. No headphone on: silence.
+- **Main** is on by default. It plays the mixer's **live main mix** (whatever the Input monitoring setting), and its recording while the transport plays, if it has one. The live mix only goes to the monitor output, never back to the mixer. It already contains the other tracks, so use Main alone or the other tracks without it.
+- The headphone buttons are saved with the song, like Mute and Solo.
+
+During a real-time export the monitor plays only Main's recording, if Main's headphone is on.
+
+If the mixer's own device has more outputs than the mixer (a macOS Aggregate Device with the mixer **first**), its extra pairs are in the menu as well, for example **Out 11/12** with a Model 12. macOS then keeps the devices in step, with less delay.
+
 ## How it works with the mixer
 
 - **Audio:** USB at the device's sample rate (default 48 kHz / 24-bit), with the mixer in its default multi-channel USB mode.
@@ -296,6 +315,8 @@ macOS signing and notarisation need these repository secrets (Settings > Secrets
 Hardened-runtime entitlements are in `packaging/macos/Entitlements.plist` (audio input).
 
 **macOS version:** the app is built for macOS 10.13 (High Sierra) and later on Intel Macs; Apple Silicon Macs need macOS 11 (Big Sur) or later anyway, so the arm64 part of the universal app is built for 11.0 (`CMAKE_OSX_DEPLOYMENT_TARGET` is set before `project()` in `CMakeLists.txt` and again in the workflow; a CI step checks both parts with `otool`). CI cannot run the app on an old macOS, so test on an older system when you can. If 10.13 does not build or run, set `CMAKE_OSX_DEPLOYMENT_TARGET` back to `11.0` in `CMakeLists.txt` and the workflow, and change the Intel value in the `otool` check.
+
+**macOS channels:** macOS can open the Model 12 (16, 24) as a 2-channel device; Settings then lists only *Front Left* and *Front Right*. Open Audio MIDI Setup (Applications > Utilities), select the mixer, set its Input and Output format to the multi-channel one and restart Aravel. Settings and the setup check say so when the device offers too few channels.
 
 **Windows ASIO:** the app lists every driver type JUCE finds: ASIO, Windows Audio (shared, exclusive and low-latency) and DirectSound. ASIO needs the Steinberg ASIO SDK, which is included in `third_party/ASIOSDK/` (used under its GPLv3 option, see [License](#license)). CMake finds it by itself on Windows; use `-DTS9_ASIO_SDK_DIR=<folder with common/asio.h>` for another location. The CMake output says `ASIO: enabled` or `ASIO: disabled`. No secrets are needed for ASIO in CI.
 

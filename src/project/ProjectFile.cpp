@@ -155,6 +155,7 @@ juce::String toJsonString (const Project& p, const juce::File& folder, double sa
         o->setProperty ("armed", t.recordArmed);
         o->setProperty ("muted", t.muted);
         o->setProperty ("soloed", t.soloed);
+        o->setProperty ("listen", t.monitored);
         o->setProperty ("height", t.heightMultiplier);
         o->setProperty ("takesExpanded", t.takesExpanded);
         o->setProperty ("nextTakeNumber", t.nextTakeNumber);
@@ -251,6 +252,7 @@ juce::int64 fingerprint (const Project& p, const juce::File& folder)
         f.add (t.recordArmed);
         f.add (t.muted);
         f.add (t.soloed);
+        f.add (t.monitored);
         f.add (t.heightMultiplier);
         f.add (t.takesExpanded);
         f.add (t.nextTakeNumber);
@@ -505,6 +507,7 @@ LoadResult fromJsonString (const juce::String& text, const juce::File& folder, P
             t.recordArmed = getBool (tv, "armed", false);
             t.muted = getBool (tv, "muted", false);
             t.soloed = getBool (tv, "soloed", false);
+            t.monitored = getBool (tv, "listen", t.isMain);   // songs from before the monitor output: Main
             t.heightMultiplier = getInt64 (tv, "height", 1) == 2 ? 2 : 1;
             t.takesExpanded = getBool (tv, "takesExpanded", false);
             t.strip = stripFromVar (tv.getProperty ("strip", juce::var()));

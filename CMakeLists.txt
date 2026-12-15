@@ -55,6 +55,7 @@ set(TS9_LOGIC_SOURCES
     src/engine/WavWriter.cpp
     src/engine/CaptureEngine.cpp
     src/engine/PlaybackEngine.cpp
+    src/engine/MonitorLink.cpp
     src/engine/ClipRender.cpp
     src/engine/MixdownExport.cpp
     src/engine/SetupCheck.cpp
@@ -138,6 +139,7 @@ if(TS9_BUILD_APP)
     target_sources(Aravel PRIVATE
         src/Main.cpp
         src/engine/AudioEngine.cpp
+        src/engine/MonitorOutput.cpp
         src/engine/SetupCheckRunner.cpp
         src/ui/MainWindow.cpp
         src/ui/MainComponent.cpp

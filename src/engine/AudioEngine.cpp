@@ -5,6 +5,9 @@ namespace ts9
 {
 AudioEngine::AudioEngine (Transport& transportToUse) : transport (transportToUse), playback (transportToUse)
 {
+    for (auto& b : monitorBuffer)
+        b.assign ((size_t) monitorBlock, 0.0f);
+
     loopPulse.assign ((size_t) maxLoopPulse, 0.0f);
     loopRecL.assign ((size_t) maxLoopRecord, 0.0f);
     loopRecR.assign ((size_t) maxLoopRecord, 0.0f);
@@ -102,6 +105,7 @@ void AudioEngine::shutdown()
 {
     deviceManager.removeAudioCallback (this);
     deviceManager.closeAudioDevice();
+    monitorOutput.setDevice ({});
     capture.stop();
     playback.shutdown();
 }
@@ -117,6 +121,8 @@ DeviceInfo AudioEngine::getDeviceInfo() const
         info.typeName = device->getTypeName();
         info.activeInputs = device->getActiveInputChannels().countNumberOfSetBits();
         info.activeOutputs = device->getActiveOutputChannels().countNumberOfSetBits();
+        info.deviceInputs = device->getInputChannelNames().size();
+        info.deviceOutputs = device->getOutputChannelNames().size();
         info.sampleRate = device->getCurrentSampleRate();
         info.bitDepth = device->getCurrentBitDepth();
         info.bufferSize = device->getCurrentBufferSizeSamples();
@@ -170,6 +176,7 @@ void AudioEngine::audioDeviceAboutToStart (juce::AudioIODevice* device)
 {
     const double rate = device->getCurrentSampleRate();
     sampleRate.store (rate);
+    monitorOutput.setSourceRate (rate);
 
     // Allocates the capture FIFOs (and stops a recording if the device changed).
     capture.prepare (profile->usbInputs, rate);
@@ -209,8 +216,20 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* inputCha
     // Monitoring is off during the setup check: its pulse and recording must not hear the inputs.
     const bool monitoring = inputMonitoring.load (std::memory_order_relaxed) && loopState.load() == 0;
 
+    // The monitor signal for a separate device goes to its own buffer, and from there to that device's callback.
+    float* const separate[2] = { monitorBuffer[0].data(), monitorBuffer[1].data() };
+    const bool useSeparate = monitorOutput.isActive() && numSamples <= monitorBlock;
+
+    if (useSeparate)
+        for (auto* m : separate)
+            juce::FloatVectorOperations::clear (m, numSamples);
+
     playback.process (inputChannelData, numInputChannels, outputChannelData, numOutputChannels, playSamples, position, running,
-                      monitoring, capture);
+                      monitoring, capture, liveMain.load (std::memory_order_relaxed) && loopState.load() == 0,
+                      useSeparate ? separate : nullptr);
+
+    if (useSeparate)
+        monitorOutput.push (separate[0], separate[1], numSamples);
 
     // Setup check: play the pulse on one output and record two inputs from the same moment.
     if (loopState.load() == 1)

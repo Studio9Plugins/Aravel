@@ -113,6 +113,9 @@ public:
     /** The USB output pair (first channel, zero-based) that Main plays to, or -1 for none. */
     void setMainOutputChannel (int firstChannel);
 
+    /** Shows the listen (headphone) buttons in the track headers: there is a monitor output. */
+    void setMonitorOn (bool);
+
     /** Length of the scrollable timeline (at least a few minutes is always kept). */
     void setTimelineSeconds (double seconds);
 

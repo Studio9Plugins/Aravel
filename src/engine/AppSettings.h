@@ -28,6 +28,18 @@ public:
     int getMainOutput (Model) const;
     void setMainOutput (Model, int);
 
+    /** The monitor output (DeviceProfile::getMonitorChannel): 0 = off (default), n = the n-th stereo pair after the
+        mixer's own outputs. Kept even when the device has no such pair now. */
+    int getMonitorOutput() const;
+    void setMonitorOutput (int);
+    /** The separate device that the monitor plays on (MonitorOutput), by name; "" = none. While there is one,
+        getMonitorOutput() is not used. Kept while the device is not connected. */
+    juce::String getMonitorDevice() const;
+    void setMonitorDevice (const juce::String&);
+    double getMonitorLevelDb() const;              // -60 to 0 dB, default -6
+    void setMonitorLevelDb (double);
+    static constexpr double minMonitorLevelDb = -60.0;
+
     /** The model chosen last when a project was created (the default in the New Project question). */
     Model getLastModel() const;
     void setLastModel (Model);

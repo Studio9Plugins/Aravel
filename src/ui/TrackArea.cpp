@@ -426,6 +426,15 @@ void TrackArea::setMainOutputChannel (int firstChannel)
     list.updateButtonStates();
 }
 
+void TrackArea::setMonitorOn (bool on)
+{
+    if (view.monitorOn != on)
+    {
+        view.monitorOn = on;
+        list.updateButtonStates();
+    }
+}
+
 void TrackArea::setZoom (double pixelsPerSecond, double anchorLaneX)
 {
     const double newPps = viewmath::clampZoom (pixelsPerSecond);
