@@ -8,7 +8,7 @@ A deliberately small, DAW-less multitrack recorder and editor for the **TASCAM M
 
 Aravel records the mixer's USB channels to tracks, plays them back into the mixer's channel strips, and has its own transport (it does not follow the unit's). It is meant as an improved, extended take on the onboard SD card recorder, without the setup of a full DAW.
 
-> **Status: version 0.3.9 Beta.** Recording, playback, clip editing, takes and comping, punch in/out with loop, input monitoring, the channel strip (six modules, presets, song templates), projects with autosave, and **Export Main Mix** (WAV, MP3, FLAC and Ogg Vorbis) are in. See [Features](#features) and the [Roadmap](#roadmap).
+> **Status: version 0.4.0 Beta.** Recording, playback, clip editing, takes and comping, punch in/out with loop, input monitoring, the channel strip (six modules, presets, song templates), projects with autosave, and **Export Main Mix** (WAV, MP3, FLAC and Ogg Vorbis) are in. See [Features](#features) and the [Roadmap](#roadmap).
 
 ## Goals
 
@@ -265,7 +265,7 @@ Linux also needs the JUCE development packages:
 ```
 sudo apt-get install libasound2-dev libjack-jackd2-dev libfreetype-dev libfontconfig1-dev \
   libx11-dev libxcomposite-dev libxcursor-dev libxext-dev libxinerama-dev libxrandr-dev \
-  libxrender-dev libgl1-mesa-dev
+  libxrender-dev libxi-dev libgl1-mesa-dev
 ```
 
 Options: `-DTS9_BUILD_APP=OFF` builds only the tests, `-DTS9_BUILD_TESTS=ON` builds them.
