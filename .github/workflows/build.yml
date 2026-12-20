@@ -72,7 +72,7 @@ jobs:
         run: cmake -B build -DTS9_BUILD_TESTS=ON -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
 
       - name: Configure (macOS, universal arm64 + x86_64, Intel slice runs on macOS 10.13 and later)
-        # 10.13 is the oldest macOS that JUCE 8 supports. Apple silicon Macs start at macOS 11, so the arm64
+        # 10.13 was the oldest macOS that JUCE 8 supported (check JUCE 9's minimum if the build or the check below fails). Apple silicon Macs start at macOS 11, so the arm64
         # slice is always 11.0. If this build or the app fails on an old macOS, set 11.0 here and in
         # CMakeLists.txt (and in the check below) again.
         if: runner.os == 'macOS'
@@ -125,7 +125,8 @@ jobs:
           NAME="Aravel-${{ steps.ver.outputs.full }}-Linux-x64"
           mkdir -p "dist/$NAME"
           BIN=$(find build/Aravel_artefacts -type f -name Aravel -perm -u+x | head -n 1)
-          cp "$BIN" README.md LICENSE docs/Aravel_Quick_Start_Guide.pdf "dist/$NAME/"
+          cp "$BIN" README.md LICENSE THIRD_PARTY_LICENSES.md docs/Aravel_Quick_Start_Guide.pdf "dist/$NAME/"
+          cp -r build/licenses "dist/$NAME/licenses"
           (cd dist && zip -q -r "$NAME.zip" "$NAME")   # zip keeps the executable bit of the program
           echo "PACKAGE=dist/$NAME.zip" >> "$GITHUB_ENV"
 
@@ -135,7 +136,8 @@ jobs:
           NAME="Aravel-${{ steps.ver.outputs.full }}-Windows-x64"
           mkdir -p "dist/$NAME"
           EXE=$(find build/Aravel_artefacts -type f -name Aravel.exe | head -n 1)
-          cp "$EXE" README.md LICENSE docs/Aravel_Quick_Start_Guide.pdf "dist/$NAME/"
+          cp "$EXE" README.md LICENSE THIRD_PARTY_LICENSES.md docs/Aravel_Quick_Start_Guide.pdf "dist/$NAME/"
+          cp -r build/licenses "dist/$NAME/licenses"
           (cd dist && 7z a -tzip "$NAME.zip" "$NAME" > /dev/null)
           echo "PACKAGE=dist/$NAME.zip" >> "$GITHUB_ENV"
 
@@ -232,8 +234,9 @@ jobs:
 
           # 5. The signed, notarised, stapled .dmg goes into a zip file (the .dmg itself is not changed),
           #    together with the Quick Start Guide, the licence and the README
-          cp README.md LICENSE docs/Aravel_Quick_Start_Guide.pdf dist/
-          (cd dist && zip -q "$NAME.zip" "$NAME.dmg" README.md LICENSE Aravel_Quick_Start_Guide.pdf)
+          cp README.md LICENSE THIRD_PARTY_LICENSES.md docs/Aravel_Quick_Start_Guide.pdf dist/
+          cp -r build/licenses dist/licenses
+          (cd dist && zip -q -r "$NAME.zip" "$NAME.dmg" README.md LICENSE THIRD_PARTY_LICENSES.md Aravel_Quick_Start_Guide.pdf licenses)
           unzip -l "dist/$NAME.zip"
           echo "PACKAGE=dist/$NAME.zip" >> "$GITHUB_ENV"
 
@@ -244,7 +247,8 @@ jobs:
           APP=$(find build/Aravel_artefacts -type d -name Aravel.app | head -n 1)
           mkdir -p "dist/$NAME"
           ditto "$APP" "dist/$NAME/Aravel.app"
-          cp README.md LICENSE docs/Aravel_Quick_Start_Guide.pdf "dist/$NAME/"
+          cp README.md LICENSE THIRD_PARTY_LICENSES.md docs/Aravel_Quick_Start_Guide.pdf "dist/$NAME/"
+          cp -r build/licenses "dist/$NAME/licenses"
           ditto -c -k --keepParent "dist/$NAME" "dist/$NAME.zip"
           echo "PACKAGE=dist/$NAME.zip" >> "$GITHUB_ENV"
 

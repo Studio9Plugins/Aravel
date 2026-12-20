@@ -163,6 +163,7 @@ MainComponent::MainComponent()
         engine.getPlayback().setClips (track, clips);
     };
 
+    trackArea.onMainOutputChosen = [this] (int choice) { setMainOutputChoice (choice); };
     trackArea.onStatusMessage = [this] (const juce::String& message)
     {
         infoLabel.setText (message, juce::dontSendNotification);
@@ -220,6 +221,14 @@ MainComponent::MainComponent()
         syncPlaybackState();   // the tracks' own Channel Strip switches are never changed, so they come back as they were
     };
     addAndMakeVisible (allStripsButton);
+
+    stripPanelVisible = settings.getStripPanelVisible();
+    stripPanelToggle.setToggleState (stripPanelVisible, juce::dontSendNotification);
+    stripPanelToggle.setWantsKeyboardFocus (false);
+    stripPanelToggle.onClick = [this] { setStripPanelVisible (stripPanelToggle.getToggleState()); };
+    addAndMakeVisible (stripPanelToggle);
+    stripPanel.setVisible (stripPanelVisible);
+    splitter.setVisible (stripPanelVisible);
 
     for (auto* b : { &rewindButton, &rwButton, &ffButton, &stopButton, &playButton, &recordButton })
     {
@@ -307,6 +316,11 @@ void MainComponent::setMainOutputChoice (int choice)
     settings.setMainOutput (project.getModel(), choice);
     settings.save();
     applyMainOutput();
+
+    // Settings > Device & audio and the Main track panel show the same choice: keep both in step
+    if (settingsWindow != nullptr)
+        if (auto* content = dynamic_cast<SettingsComponent*> (settingsWindow->getContentComponent()))
+            content->refresh();
 }
 
 void MainComponent::mouseDoubleClick (const juce::MouseEvent& e)
@@ -597,6 +611,17 @@ bool MainComponent::setMainTrackShown (bool shouldBeShown)
     infoLabel.setText (shouldBeShown ? "Main track shown" : "Main track hidden (it is not recorded while hidden)",
                        juce::dontSendNotification);
     return shouldBeShown;
+}
+
+void MainComponent::setStripPanelVisible (bool shouldBeVisible)
+{
+    stripPanelVisible = shouldBeVisible;
+    stripPanelToggle.setToggleState (shouldBeVisible, juce::dontSendNotification);
+    settings.setStripPanelVisible (shouldBeVisible);
+    settings.save();
+    stripPanel.setVisible (shouldBeVisible);
+    splitter.setVisible (shouldBeVisible);
+    resized();   // the track panel and the timeline take the free space (or give it back)
 }
 
 void MainComponent::setStripWidth (int requestedWidth)
@@ -934,7 +959,10 @@ void MainComponent::resized()
     deviceLabel.setBounds (header);
 
     auto footer = b.removeFromBottom (footerHeight).reduced (16, 0);
-    allStripsButton.setBounds (footer.removeFromLeft (minStripWidth).withSizeKeepingCentre (minStripWidth, 28));   // the transport starts after it
+    stripPanelToggle.setBounds (footer.removeFromLeft (36).withSizeKeepingCentre (36, 36));   // square, like the transport buttons
+    footer.removeFromLeft (6);
+    constexpr int allStripsWidth = minStripWidth - 42;   // the 36 px button and its gap come out of the old box: the transport stays where it was
+    allStripsButton.setBounds (footer.removeFromLeft (allStripsWidth).withSizeKeepingCentre (allStripsWidth, 28));   // the transport starts after it
     for (auto* button : { &rewindButton, &rwButton, &ffButton, &stopButton, &playButton, &recordButton })
     {
         button->setBounds (footer.removeFromLeft (36).withSizeKeepingCentre (36, 36));   // square
@@ -948,8 +976,17 @@ void MainComponent::resized()
     infoLabel.setBounds (footer);
     diskLabel.setBounds (lower);
 
-    stripPanel.setBounds (b.removeFromLeft (stripWidth));
-    splitter.setBounds (b.removeFromLeft (splitterWidth));
+    if (stripPanelVisible)
+    {
+        stripPanel.setBounds (b.removeFromLeft (stripWidth));
+        splitter.setBounds (b.removeFromLeft (splitterWidth));
+    }
+    else
+    {
+        stripPanel.setBounds ({});
+        splitter.setBounds ({});
+    }
+
     trackArea.setBounds (b);
 }
 
@@ -1835,7 +1872,7 @@ void showWarning (const juce::String& title, const juce::String& message)
 
 juce::StringArray MainComponent::getMenuBarNames()
 {
-    return { "File", "Edit", "Options", "Settings" };
+    return { "File", "Edit", "Options" };
 }
 
 juce::PopupMenu MainComponent::getMenuForIndex (int topLevelMenuIndex, const juce::String&)
@@ -1892,6 +1929,8 @@ juce::PopupMenu MainComponent::getMenuForIndex (int topLevelMenuIndex, const juc
         menu.addSubMenu ("Song Templates", songTemplateMenu.createMenu (idTemplateBase));
         menu.addSubMenu ("Channel Strip Presets", stripPanel.createPresetMenu (idPresetBase));
         menu.addSubMenu ("Autosave", autosaveMenu);
+        menu.addSeparator();
+        add (idSettings, "Settings...", mod + ",", true);
        #if ! JUCE_MAC
         menu.addSeparator();
         add (idQuit, "Quit", mod + "Q", true);
@@ -1915,10 +1954,6 @@ juce::PopupMenu MainComponent::getMenuForIndex (int topLevelMenuIndex, const juc
         // The same functions as the Punch and Loop buttons of the toolbar (ticked = on).
         add (idOptionsPunch, "Punch", {}, ! recording, project.punchEnabled);
         add (idOptionsLoop,  "Loop",  {}, project.punchEnabled, loopEnabled);
-    }
-    else
-    {
-        add (idSettings, "Settings...", mod + ",", true);
     }
 
     return menu;

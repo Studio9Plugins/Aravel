@@ -11,6 +11,7 @@
 #include "engine/ClipRender.h"
 #include "engine/DeviceProfile.h"
 #include "engine/MixdownExport.h"
+#include "engine/Mp3Encoder.h"
 #include "engine/RecordSafety.h"
 #include "engine/SetupCheck.h"
 #include "engine/WavWriter.h"
@@ -34,6 +35,7 @@
 #include "dsp/Limiter.h"
 #include "dsp/TapeSaturation.h"
 #include "transport/InternalTransport.h"
+#include <lame.h>   // LAME (static library ts9_lame): only the smoke test below uses it directly
 
 using namespace ts9;
 
@@ -5915,7 +5917,627 @@ struct MixdownTests : public juce::UnitTest
     }
 };
 
+/** Step 0.3.5: proves that LAME is built and linked on every platform (the export itself comes with 0.3.6). */
+struct LameTests : public juce::UnitTest
+{
+    LameTests() : juce::UnitTest ("LAME", "ts9") {}
+
+    void runTest() override
+    {
+        beginTest ("the LAME library is linked and reports a version");
+        {
+            const juce::String version (get_lame_version());
+            expect (version.isNotEmpty() && juce::CharacterFunctions::isDigit (version[0]), "version: " + version);
+        }
+
+        beginTest ("LAME encodes a stereo sine to MP3 frames (CBR 128 kbps, joint stereo)");
+        {
+            const int rate = 48000, n = rate;   // one second
+            std::vector<float> left ((size_t) n), right ((size_t) n);
+
+            for (int i = 0; i < n; ++i)
+            {
+                left[(size_t) i] = (float) (0.5 * std::sin (2.0 * juce::MathConstants<double>::pi * 440.0 * i / rate));
+                right[(size_t) i] = left[(size_t) i];
+            }
+
+            lame_t gfp = lame_init();
+            expect (gfp != nullptr);
+
+            if (gfp != nullptr)
+            {
+                lame_set_in_samplerate (gfp, rate);
+                lame_set_out_samplerate (gfp, rate);
+                lame_set_num_channels (gfp, 2);
+                lame_set_mode (gfp, JOINT_STEREO);
+                lame_set_VBR (gfp, vbr_off);
+                lame_set_brate (gfp, 128);
+                lame_set_quality (gfp, 2);
+                expectEquals (lame_init_params (gfp), 0);
+
+                std::vector<unsigned char> chunk ((size_t) (n * 5 / 4 + 7200)), mp3;
+                const int encoded = lame_encode_buffer_ieee_float (gfp, left.data(), right.data(), n, chunk.data(), (int) chunk.size());
+                expect (encoded >= 0);
+                mp3.insert (mp3.end(), chunk.begin(), chunk.begin() + juce::jmax (0, encoded));
+
+                const int flushed = lame_encode_flush (gfp, chunk.data(), (int) chunk.size());
+                expect (flushed >= 0);
+                mp3.insert (mp3.end(), chunk.begin(), chunk.begin() + juce::jmax (0, flushed));
+                lame_close (gfp);
+
+                // 1 s at 128 kbps = 16000 bytes, plus the encoder delay and the padding
+                expect (mp3.size() > 12000 && mp3.size() < 22000, "bytes: " + juce::String ((int) mp3.size()));
+
+                // The stream starts with an ID3v2 tag or with a frame header (11 sync bits)
+                const bool startsWithId3 = mp3.size() > 3 && mp3[0] == 'I' && mp3[1] == 'D' && mp3[2] == '3';
+                const bool startsWithFrame = mp3.size() > 2 && mp3[0] == 0xFF && (mp3[1] & 0xE0) == 0xE0;
+                expect (startsWithId3 || startsWithFrame);
+            }
+        }
+    }
+};
+
+/** Version 0.3.6: MP3 export (LAME through Mp3Encoder and the mixdown). The MP3 files are read back with JUCE's MP3
+    decoder, which is only switched on for the tests (JUCE_USE_MP3AUDIOFORMAT, see CMakeLists.txt). */
+struct Mp3ExportTests : public juce::UnitTest
+{
+    Mp3ExportTests() : juce::UnitTest ("MP3 export", "ts9") {}
+
+    static std::vector<float> makeSine (int frames, int rate, double amplitude = 0.5, double hz = 440.0)
+    {
+        std::vector<float> sine ((size_t) frames);
+
+        for (int i = 0; i < frames; ++i)
+            sine[(size_t) i] = (float) (amplitude * std::sin (2.0 * juce::MathConstants<double>::pi * hz * i / rate));
+
+        return sine;
+    }
+
+    static bool encode (const juce::File& file, const Mp3Encoder::Settings& settings, const std::vector<float>& sine, juce::String& error)
+    {
+        Mp3Encoder encoder;
+
+        if (! encoder.open (file, settings, error))
+            return false;
+
+        const int total = (int) sine.size();
+
+        for (int pos = 0; pos < total; pos += 4800)   // streamed in pieces
+        {
+            const int n = juce::jmin (4800, total - pos);
+
+            if (! encoder.write (sine.data() + pos, sine.data() + pos, n))
+                return false;
+        }
+
+        return encoder.close();
+    }
+
+    static bool containsText (const juce::File& file, const char* word, size_t inFirstBytes)
+    {
+        juce::MemoryBlock data;
+
+        if (! file.loadFileAsData (data))
+            return false;
+
+        const auto size = juce::jmin (data.getSize(), inFirstBytes);
+        const auto* bytes = static_cast<const char*> (data.getData());
+        return std::search (bytes, bytes + size, word, word + std::strlen (word)) != bytes + size;
+    }
+
+    /** Decodes the file with JUCE's MP3 reader. False when there is no decoder (then the callers skip the checks). */
+    static bool decode (const juce::File& file, juce::AudioBuffer<float>& out, double& rate, bool& decoderPresent)
+    {
+#if JUCE_USE_MP3AUDIOFORMAT
+        decoderPresent = true;
+        juce::AudioFormatManager formats;
+        formats.registerFormat (new juce::MP3AudioFormat(), true);
+        std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (file));
+
+        if (reader == nullptr)
+            return false;
+
+        rate = reader->sampleRate;
+        out.setSize ((int) reader->numChannels, (int) reader->lengthInSamples);
+        reader->read (&out, 0, (int) reader->lengthInSamples, 0, true, true);
+        return true;
+#else
+        juce::ignoreUnused (file, out, rate);
+        decoderPresent = false;
+        return false;
+#endif
+    }
+
+    static double rms (const juce::AudioBuffer<float>& buffer, int channel, int from, int to)
+    {
+        double sum = 0.0;
+
+        for (int i = from; i < to; ++i)
+            sum += (double) buffer.getSample (channel, i) * (double) buffer.getSample (channel, i);
+
+        return std::sqrt (sum / juce::jmax (1, to - from));
+    }
+
+    void runTest() override
+    {
+        auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                       .getChildFile ("ts9_mp3_" + juce::String (juce::Random::getSystemRandom().nextInt (1000000)));
+        dir.createDirectory();
+        const double sineRms = 0.5 / std::sqrt (2.0);
+
+        beginTest ("MP3 settings are validated and the file size is estimated");
+        {
+            expect (Mp3Encoder::isValidBitrate (320) && Mp3Encoder::isValidBitrate (128));
+            expect (! Mp3Encoder::isValidBitrate (300) && ! Mp3Encoder::isValidBitrate (0));
+            expect (Mp3Encoder::isValidSampleRate (44100) && Mp3Encoder::isValidSampleRate (48000) && ! Mp3Encoder::isValidSampleRate (22050));
+            expect (Mp3Encoder::getLameVersion().isNotEmpty());
+
+            mixdown::Options wav;
+            wav.outputRate = 48000.0;
+            wav.bitDepth = 24;
+            expectEquals ((int) mixdown::estimateFileBytes (wav, 10.0), 10 * 48000 * 2 * 3 + 44);
+
+            mixdown::Options mp3;
+            mp3.format = mixdown::Format::mp3;
+            mp3.mp3.bitrateKbps = 320;
+            expectEquals ((int) mixdown::estimateFileBytes (mp3, 10.0), 400000);
+            mp3.mp3.vbr = true;
+            mp3.mp3.vbrQuality = 0;
+            expectEquals ((int) mixdown::estimateFileBytes (mp3, 10.0), 10 * 245 * 125);
+
+            for (int i = 0; i < mixdown::numFormats; ++i)
+                expect (mixdown::isFormatAvailable ((mixdown::Format) i));
+
+            expect (juce::String (mixdown::fileExtension (mixdown::Format::mp3)) == ".mp3");
+            expect (juce::String (mixdown::fileExtension (mixdown::Format::flac)) == ".flac");
+            expect (juce::String (mixdown::fileExtension (mixdown::Format::oggVorbis)) == ".ogg");
+        }
+
+        beginTest ("the encoder refuses settings it cannot use");
+        {
+            Mp3Encoder::Settings bad;
+            bad.sampleRate = 22050;
+            juce::String error;
+            Mp3Encoder a;
+            expect (! a.open (dir.getChildFile ("bad1.mp3"), bad, error) && error.isNotEmpty());
+
+            bad = {};
+            bad.bitrateKbps = 300;
+            error = {};
+            Mp3Encoder b;
+            expect (! b.open (dir.getChildFile ("bad2.mp3"), bad, error) && error.isNotEmpty());
+        }
+
+        beginTest ("CBR 320 kbps joint stereo: right size, Info header, and it decodes at the right level");
+        {
+            const auto file = dir.getChildFile ("cbr.mp3");
+            const auto sine = makeSine (96000, 48000);   // 2 s
+            Mp3Encoder::Settings settings;               // the defaults: 48 kHz, CBR 320, joint stereo
+            juce::String error;
+            expect (encode (file, settings, sine, error), error);
+
+            const auto size = (int) file.getSize();
+            expect (size > 70000 && size < 100000, "bytes: " + juce::String (size));   // 2 s x 40000 bytes/s + delay
+            expect (containsText (file, "Info", 600), "no Info header: the first frame was not replaced");
+
+            juce::AudioBuffer<float> decoded;
+            double rate = 0.0;
+            bool present = false;
+            const bool ok = decode (file, decoded, rate, present);
+
+            if (present)
+            {
+                expect (ok);
+                expectEquals (decoded.getNumChannels(), 2);
+                expectWithinAbsoluteError (rate, 48000.0, 0.5);
+                expect (std::abs ((int) decoded.getNumSamples() - 96000) < 6000, "length: " + juce::String (decoded.getNumSamples()));
+
+                if (decoded.getNumSamples() > 72000)
+                    expectWithinAbsoluteError (rms (decoded, 0, 24000, 72000), sineRms, 0.04);
+            }
+        }
+
+        beginTest ("VBR V2 gives a Xing header and a smaller file than CBR 320");
+        {
+            const auto cbr = dir.getChildFile ("cbr.mp3");
+            const auto vbr = dir.getChildFile ("vbr.mp3");
+            Mp3Encoder::Settings settings;
+            settings.vbr = true;
+            settings.vbrQuality = 2;
+            juce::String error;
+            expect (encode (vbr, settings, makeSine (96000, 48000), error), error);
+            expect (containsText (vbr, "Xing", 600));
+            expect (vbr.getSize() > 2000 && vbr.getSize() < cbr.getSize());
+        }
+
+        beginTest ("the mixdown writes an MP3 at 44.1 kHz from a 48 kHz song");
+        {
+            const auto wavFile = dir.getChildFile ("sine.wav");
+            const auto sine = makeSine (48000, 48000);
+            WavWriter w;
+            w.open (wavFile, 48000, 2);
+            const float* planar[2] = { sine.data(), sine.data() };
+            w.write (planar, 48000);
+            w.close();
+
+            Clip clip;
+            clip.file = wavFile;
+            clip.timelineStart = 0;
+            clip.length = 48000;
+            clip.sourceLength = 48000;
+            clip.numChannels = 2;
+
+            mixdown::Source src;
+            src.clips = { clip };
+            src.strip.bypassAll = true;
+
+            mixdown::Options opt;
+            opt.file = dir.getChildFile ("out/mix.mp3");
+            opt.format = mixdown::Format::mp3;
+            opt.outputRate = 44100.0;
+            opt.mp3.bitrateKbps = 192;
+            opt.start = 0;
+            opt.end = 48000;
+
+            const auto res = mixdown::renderMainMix (src, opt);
+            expect (res.ok, res.error);
+            expect (res.format == mixdown::Format::mp3);
+            expectEquals ((int) res.framesWritten, 44100);
+            expectEquals ((int) res.clippedSamples, 0);
+            expect (res.fileBytes == opt.file.getSize() && res.fileBytes > 15000 && res.fileBytes < 40000, "bytes: " + juce::String (res.fileBytes));
+            expectWithinAbsoluteError (res.peakDb, -6.02, 0.2);
+
+            juce::AudioBuffer<float> decoded;
+            double rate = 0.0;
+            bool present = false;
+            const bool ok = decode (opt.file, decoded, rate, present);
+
+            if (present)
+            {
+                expect (ok);
+                expectWithinAbsoluteError (rate, 44100.0, 0.5);
+
+                if (decoded.getNumSamples() > 33000)
+                    expectWithinAbsoluteError (rms (decoded, 1, 11000, 33000), sineRms, 0.04);
+            }
+
+            // Only 44.1 and 48 kHz can be MP3
+            auto odd = opt;
+            odd.outputRate = 96000.0;
+            expect (! mixdown::renderMainMix (src, odd).ok);
+        }
+
+        beginTest ("FLAC and Ogg Vorbis settings that cannot be used are refused, and nothing is created");
+        {
+            mixdown::Source src;
+            Clip clip;
+            clip.file = dir.getChildFile ("sine.wav");
+            clip.length = 48000;
+            clip.sourceLength = 48000;
+            clip.numChannels = 2;
+            src.clips = { clip };
+
+            auto tryOptions = [&] (mixdown::Options opt)
+            {
+                opt.file = dir.getChildFile ("never.bin");
+                opt.start = 0;
+                opt.end = 48000;
+                const auto res = mixdown::renderMainMix (src, opt);
+                expect (! res.ok && res.error.isNotEmpty(), "should be refused");
+                expect (! opt.file.exists());
+            };
+
+            mixdown::Options flac;
+            flac.format = mixdown::Format::flac;
+            flac.flac.bitDepth = 20;
+            tryOptions (flac);
+            flac.flac.bitDepth = 24;
+            flac.flac.compressionLevel = 9;
+            tryOptions (flac);
+            flac.flac.compressionLevel = 0;      // JUCE would treat 0 as "default", so it is not offered
+            tryOptions (flac);
+
+            mixdown::Options ogg;
+            ogg.format = mixdown::Format::oggVorbis;
+            ogg.ogg.quality = 11;
+            tryOptions (ogg);
+            ogg.ogg.quality = -1;
+            tryOptions (ogg);
+        }
+
+        beginTest ("the export tab and the MP3 settings are kept and limited");
+        {
+            AppSettings s (dir.getChildFile ("settings.xml"));
+            expectEquals (s.getExportFormat(), 0);
+            expectEquals (s.getExportMp3SampleRate(), 0);
+            expect (! s.getExportMp3Vbr() && s.getExportMp3JointStereo());
+            expectEquals (s.getExportMp3Bitrate(), 320);
+            expectEquals (s.getExportMp3VbrQuality(), 2);
+
+            s.setExportFormat (1);
+            s.setExportFormat (7);
+            s.setExportMp3SampleRate (44100);
+            s.setExportMp3SampleRate (22050);
+            s.setExportMp3Vbr (true);
+            s.setExportMp3Bitrate (256);
+            s.setExportMp3Bitrate (300);
+            s.setExportMp3VbrQuality (5);
+            s.setExportMp3VbrQuality (12);
+            s.setExportMp3JointStereo (false);
+            expectEquals (s.getExportFormat(), 1);
+            expectEquals (s.getExportMp3SampleRate(), 44100);
+            expect (s.getExportMp3Vbr() && ! s.getExportMp3JointStereo());
+            expectEquals (s.getExportMp3Bitrate(), 256);
+            expectEquals (s.getExportMp3VbrQuality(), 5);
+            expectEquals (s.getExportSampleRate(), 0);   // the WAV tab's own rate is untouched
+        }
+
+        dir.deleteRecursively();
+    }
+};
+
+/** Version 0.3.7: the footer button that shows / hides the Channel Strip panel keeps its state in the app settings. */
+struct PanelVisibilityTests : public juce::UnitTest
+{
+    PanelVisibilityTests() : juce::UnitTest ("Channel Strip panel visibility", "ts9") {}
+
+    void runTest() override
+    {
+        auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                       .getChildFile ("ts9_panel_" + juce::String (juce::Random::getSystemRandom().nextInt (1000000)));
+        dir.createDirectory();
+
+        beginTest ("the Channel Strip panel is shown by default and the choice is kept");
+        {
+            const auto file = dir.getChildFile ("settings.xml");
+
+            {
+                AppSettings s (file);
+                expect (s.getStripPanelVisible());
+                s.setStripPanelVisible (false);
+                expect (! s.getStripPanelVisible());
+                s.save();
+            }
+
+            AppSettings again (file);
+            expect (! again.getStripPanelVisible());
+            again.setStripPanelVisible (true);
+            expect (again.getStripPanelVisible());
+        }
+
+        dir.deleteRecursively();
+    }
+};
+
+/** Version 0.3.9: FLAC and Ogg Vorbis export. The files are read back with JUCE's FLAC and Ogg Vorbis readers. */
+struct FlacOggExportTests : public juce::UnitTest
+{
+    FlacOggExportTests() : juce::UnitTest ("FLAC and Ogg Vorbis export", "ts9") {}
+
+    static bool readAll (const juce::File& file, juce::AudioBuffer<float>& out, double& rate)
+    {
+        juce::AudioFormatManager formats;
+        formats.registerBasicFormats();
+        std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (file));
+
+        if (reader == nullptr)
+            return false;
+
+        rate = reader->sampleRate;
+        out.setSize ((int) reader->numChannels, (int) reader->lengthInSamples);
+        reader->read (&out, 0, (int) reader->lengthInSamples, 0, true, true);
+        return true;
+    }
+
+    static double rms (const juce::AudioBuffer<float>& buffer, int channel, int from, int to)
+    {
+        double sum = 0.0;
+
+        for (int i = from; i < to; ++i)
+            sum += (double) buffer.getSample (channel, i) * (double) buffer.getSample (channel, i);
+
+        return std::sqrt (sum / juce::jmax (1, to - from));
+    }
+
+    static double maxDifference (const juce::AudioBuffer<float>& a, const juce::AudioBuffer<float>& b)
+    {
+        double worst = 0.0;
+        const int channels = juce::jmin (a.getNumChannels(), b.getNumChannels());
+        const int samples = juce::jmin (a.getNumSamples(), b.getNumSamples());
+
+        for (int c = 0; c < channels; ++c)
+            for (int i = 0; i < samples; ++i)
+                worst = juce::jmax (worst, (double) std::abs (a.getSample (c, i) - b.getSample (c, i)));
+
+        return worst;
+    }
+
+    void runTest() override
+    {
+        auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                       .getChildFile ("ts9_flacogg_" + juce::String (juce::Random::getSystemRandom().nextInt (1000000)));
+        dir.createDirectory();
+
+        // One second of a 0.5 sine at 48 kHz as the Main clip
+        std::vector<float> sine (48000);
+
+        for (size_t i = 0; i < sine.size(); ++i)
+            sine[i] = (float) (0.5 * std::sin (2.0 * juce::MathConstants<double>::pi * 440.0 * (double) i / 48000.0));
+
+        const auto wavFile = dir.getChildFile ("sine.wav");
+        {
+            WavWriter w;
+            w.open (wavFile, 48000, 2);
+            const float* planar[2] = { sine.data(), sine.data() };
+            w.write (planar, 48000);
+            w.close();
+        }
+
+        Clip clip;
+        clip.file = wavFile;
+        clip.timelineStart = 0;
+        clip.length = 48000;
+        clip.sourceLength = 48000;
+        clip.numChannels = 2;
+
+        mixdown::Source src;
+        src.clips = { clip };
+        src.strip.bypassAll = true;
+
+        auto render = [&] (mixdown::Format format, const juce::String& name, double rate, auto&& setup)
+        {
+            mixdown::Options opt;
+            opt.file = dir.getChildFile (name);
+            opt.format = format;
+            opt.outputRate = rate;
+            opt.start = 0;
+            opt.end = 48000;
+            setup (opt);
+            return std::pair<mixdown::Result, mixdown::Options> (mixdown::renderMainMix (src, opt), opt);
+        };
+
+        const double sineRms = 0.5 / std::sqrt (2.0);
+
+        beginTest ("FLAC holds exactly what the WAV of the same settings holds (24 bit, and 16 bit with dither)");
+        {
+            for (int bits : { 24, 16 })
+            {
+                auto [wavResult, wavOptions] = render (mixdown::Format::wav, "same" + juce::String (bits) + ".wav", 48000.0,
+                                                       [bits] (mixdown::Options& o) { o.bitDepth = bits; o.dither = true; });
+                auto [flacResult, flacOptions] = render (mixdown::Format::flac, "same" + juce::String (bits) + ".flac", 48000.0,
+                                                         [bits] (mixdown::Options& o) { o.flac.bitDepth = bits; o.flac.dither = true; });
+                expect (wavResult.ok, wavResult.error);
+                expect (flacResult.ok, flacResult.error);
+                expect (flacResult.format == mixdown::Format::flac);
+                expect (flacResult.fileBytes == flacOptions.file.getSize() && flacResult.fileBytes > 1000);
+                expectEquals ((int) flacResult.framesWritten, 48000);
+
+                juce::AudioBuffer<float> fromWav, fromFlac;
+                double wavRate = 0.0, flacRate = 0.0;
+                expect (readAll (wavOptions.file, fromWav, wavRate));
+                expect (readAll (flacOptions.file, fromFlac, flacRate), "the FLAC file cannot be read");
+                expectWithinAbsoluteError (flacRate, 48000.0, 0.5);
+                expectEquals (fromFlac.getNumChannels(), 2);
+                expectEquals (fromFlac.getNumSamples(), 48000);
+                expect (maxDifference (fromWav, fromFlac) < 1.0e-9, "FLAC differs from the WAV at " + juce::String (bits) + " bits");
+            }
+        }
+
+        beginTest ("FLAC at 44.1 kHz, and the compression level changes the size but not the audio");
+        {
+            auto [fast, fastOptions] = render (mixdown::Format::flac, "level1.flac", 44100.0, [] (mixdown::Options& o) { o.flac.compressionLevel = mixdown::minFlacLevel; });
+            auto [small, smallOptions] = render (mixdown::Format::flac, "level8.flac", 44100.0, [] (mixdown::Options& o) { o.flac.compressionLevel = mixdown::maxFlacLevel; });
+            expect (fast.ok, fast.error);
+            expect (small.ok, small.error);
+            expectEquals ((int) fast.framesWritten, 44100);
+            expect (smallOptions.file.getSize() <= fastOptions.file.getSize(), "level 8 should not be larger than level 1");
+
+            juce::AudioBuffer<float> a, b;
+            double rateA = 0.0, rateB = 0.0;
+            expect (readAll (fastOptions.file, a, rateA) && readAll (smallOptions.file, b, rateB));
+            expectWithinAbsoluteError (rateA, 44100.0, 0.5);
+            expectEquals (a.getNumSamples(), 44100);
+            expect (maxDifference (a, b) < 1.0e-9);
+
+            if (a.getNumSamples() > 33000)
+                expectWithinAbsoluteError (rms (a, 0, 11000, 33000), sineRms, 0.01);
+        }
+
+        beginTest ("Ogg Vorbis: a real Ogg file at the right length and level");
+        {
+            auto [res, opt] = render (mixdown::Format::oggVorbis, "q6.ogg", 48000.0, [] (mixdown::Options& o) { o.ogg.quality = 6; });
+            expect (res.ok, res.error);
+            expect (res.format == mixdown::Format::oggVorbis);
+            expectEquals ((int) res.framesWritten, 48000);
+            expectEquals ((int) res.clippedSamples, 0);
+            expect (res.fileBytes == opt.file.getSize() && res.fileBytes > 2000, "bytes: " + juce::String (res.fileBytes));
+
+            juce::MemoryBlock data;
+            expect (opt.file.loadFileAsData (data) && data.getSize() > 4 && std::memcmp (data.getData(), "OggS", 4) == 0, "no OggS header");
+
+            juce::AudioBuffer<float> decoded;
+            double rate = 0.0;
+            expect (readAll (opt.file, decoded, rate), "the Ogg file cannot be read");
+            expectWithinAbsoluteError (rate, 48000.0, 0.5);
+            expectEquals (decoded.getNumChannels(), 2);
+            expect (std::abs (decoded.getNumSamples() - 48000) < 2500, "length: " + juce::String (decoded.getNumSamples()));
+
+            if (decoded.getNumSamples() > 36000)
+                expectWithinAbsoluteError (rms (decoded, 0, 12000, 36000), sineRms, 0.04);
+        }
+
+        beginTest ("Ogg Vorbis quality 10 gives a larger file than quality 0, at 44.1 kHz too");
+        {
+            auto [low, lowOptions] = render (mixdown::Format::oggVorbis, "q0.ogg", 44100.0, [] (mixdown::Options& o) { o.ogg.quality = 0; });
+            auto [high, highOptions] = render (mixdown::Format::oggVorbis, "q10.ogg", 44100.0, [] (mixdown::Options& o) { o.ogg.quality = mixdown::maxOggQuality; });
+            expect (low.ok, low.error);
+            expect (high.ok, high.error);
+            expectEquals ((int) high.framesWritten, 44100);
+            expect (lowOptions.file.getSize() > 1000 && lowOptions.file.getSize() < highOptions.file.getSize());
+
+            juce::AudioBuffer<float> decoded;
+            double rate = 0.0;
+            expect (readAll (highOptions.file, decoded, rate));
+            expectWithinAbsoluteError (rate, 44100.0, 0.5);
+        }
+
+        beginTest ("size estimates for FLAC and Ogg Vorbis, and the quality table");
+        {
+            expectEquals (mixdown::oggTypicalKbps (0), 64);
+            expectEquals (mixdown::oggTypicalKbps (6), 192);
+            expectEquals (mixdown::oggTypicalKbps (10), 500);
+            expectEquals (mixdown::oggTypicalKbps (99), 500);
+
+            mixdown::Options ogg;
+            ogg.format = mixdown::Format::oggVorbis;
+            ogg.ogg.quality = 6;
+            expectEquals ((int) mixdown::estimateFileBytes (ogg, 10.0), 10 * 192 * 125);
+
+            mixdown::Options flac;
+            flac.format = mixdown::Format::flac;
+            flac.outputRate = 48000.0;
+            flac.flac.bitDepth = 24;
+            expectWithinAbsoluteError ((double) mixdown::estimateFileBytes (flac, 10.0), 10.0 * 48000 * 2 * 3 * 0.6, 2.0);
+        }
+
+        beginTest ("the FLAC and Ogg Vorbis tab settings are kept and limited");
+        {
+            AppSettings st (dir.getChildFile ("settings.xml"));
+            expectEquals (st.getExportFlacSampleRate(), 0);
+            expectEquals (st.getExportFlacBitDepth(), 24);
+            expect (st.getExportFlacDither());
+            expectEquals (st.getExportFlacLevel(), 5);
+            expectEquals (st.getExportOggSampleRate(), 0);
+            expectEquals (st.getExportOggQuality(), 6);
+
+            st.setExportFlacSampleRate (44100);
+            st.setExportFlacSampleRate (96000);
+            st.setExportFlacBitDepth (16);
+            st.setExportFlacBitDepth (20);
+            st.setExportFlacDither (false);
+            st.setExportFlacLevel (8);
+            st.setExportFlacLevel (0);
+            st.setExportOggSampleRate (48000);
+            st.setExportOggQuality (9);
+            st.setExportOggQuality (11);
+            expectEquals (st.getExportFlacSampleRate(), 44100);
+            expectEquals (st.getExportFlacBitDepth(), 16);
+            expect (! st.getExportFlacDither());
+            expectEquals (st.getExportFlacLevel(), 8);
+            expectEquals (st.getExportOggSampleRate(), 48000);
+            expectEquals (st.getExportOggQuality(), 9);
+            expectEquals (st.getExportSampleRate(), 0);   // the WAV tab keeps its own rate
+        }
+
+        dir.deleteRecursively();
+    }
+};
+
 static MixdownTests mixdownTests;
+static FlacOggExportTests flacOggExportTests;
+static PanelVisibilityTests panelVisibilityTests;
+static Mp3ExportTests mp3ExportTests;
+static LameTests lameTests;
 static ProjectTests projectTests;
 static StripAndTransportTests stripAndTransportTests;
 static TapeSaturationTests tapeSaturationTests;

@@ -207,6 +207,11 @@ void TrackArea::List::rebuild()
             if (onStatusMessage != nullptr)
                 onStatusMessage (message);
         };
+        row->onMainOutputChosen = [this] (int choice)
+        {
+            if (onMainOutputChosen != nullptr)
+                onMainOutputChosen (choice);
+        };
         row->onClipDroppedOnTrack = [this] (int from, int to, int clip, juce::int64 start, bool copy)
         {
             if (onClipDroppedOnTrack != nullptr)
@@ -352,6 +357,11 @@ TrackArea::TrackArea (Project& p)
     {
         if (onStatusMessage != nullptr)
             onStatusMessage (message);
+    };
+    list.onMainOutputChosen = [this] (int choice)
+    {
+        if (onMainOutputChosen != nullptr)
+            onMainOutputChosen (choice);
     };
     list.onClipDroppedOnTrack = [this] (int from, int to, int clip, juce::int64 start, bool copy)
     {

@@ -15,11 +15,11 @@ namespace ts9::mixdown
     The Main track's comp lane (the clips that play) is rendered exactly as it plays, by the same ClipRenderer and the
     same ChannelStrip as the playback: fades, crossfades, then the Main strip (unless its Channel Strip switch is off).
     The result is converted to the chosen sample rate, rounded to 16 or 24 bits (16-bit with TPDF dither) and written
-    as a WAV file. Everything here is plain logic (juce_core, juce_audio_basics, juce_audio_formats only), so it is
-    tested without an audio device.
+    as a WAV, MP3 (LAME), FLAC or Ogg Vorbis file. Everything here is plain logic (juce_core,
+    juce_audio_basics, juce_audio_formats and the LAME library only), so it is tested without an audio device.
 
     The render works on a copy of the clips and of the strip settings (`Source`), so the song can be edited while it
-    runs. Only WAV is written (MP3, FLAC and Ogg Vorbis are planned, see HANDOVER.md). */
+    runs. */
 
 constexpr int numOutputChannels = 2;    // Main is stereo on every model
 constexpr int blockFrames = 2048;       // frames rendered per step (at most ClipRenderer::maxBlock)
@@ -29,6 +29,21 @@ enum class RenderMode
     offline,    // as fast as the computer can
     realtime    // paced to the clock: a song of 3 minutes takes 3 minutes
 };
+
+/** The file formats of the Export window (its tabs). The numbers are stored in the settings: do not reorder. */
+enum class Format
+{
+    wav = 0,
+    mp3 = 1,
+    flac = 2,
+    oggVorbis = 3
+};
+
+constexpr int numFormats = 4;
+
+const char* formatName (Format) noexcept;       // "WAV", "MP3", "FLAC", "Ogg Vorbis"
+const char* fileExtension (Format) noexcept;    // ".wav", ".mp3", ".flac", ".ogg"
+bool isFormatAvailable (Format) noexcept;       // all four
 
 // ------------------------------------------------------------------------------------------ checks before the dialog
 /** What is on the Main track, and whether it can be exported. */
@@ -81,12 +96,50 @@ struct Source
     ChannelStripSettings strip;           // Main's channel strip
 };
 
+/** The FLAC settings (Format::flac). Lossless: 16 or 24 bit (16-bit with dither like WAV), compression level only changes
+    the size and the time. JUCE's writer treats level 0 as "default", so the levels offered are 1 (fastest) to 8 (smallest). */
+constexpr int minFlacLevel = 1;
+constexpr int maxFlacLevel = 8;
+constexpr int defaultFlacLevel = 5;
+
+struct FlacOptions
+{
+    int bitDepth = 24;                    // 16 or 24
+    bool dither = true;                   // TPDF dither, only for 16 bits
+    int compressionLevel = defaultFlacLevel;
+};
+
+/** The Ogg Vorbis settings (Format::oggVorbis): JUCE's quality index 0 to 10 (variable bitrate, quality = index / 10). */
+constexpr int maxOggQuality = 10;
+constexpr int defaultOggQuality = 6;
+
+struct OggOptions
+{
+    int quality = defaultOggQuality;      // 0 (about 64 kbps) to 10 (about 500 kbps)
+};
+
+/** The bitrate that JUCE names for a quality index (64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 500 kbps). */
+int oggTypicalKbps (int quality) noexcept;
+
+/** The MP3 settings (Format::mp3). */
+struct Mp3Options
+{
+    bool vbr = false;                     // false = constant bitrate
+    int bitrateKbps = 320;                // CBR: 96, 112, 128, 160, 192, 224, 256 or 320
+    int vbrQuality = 2;                   // VBR: 0 (best) to 9 (smallest)
+    bool jointStereo = true;              // false = plain stereo
+};
+
 struct Options
 {
     juce::File file;                      // the file to write (its folder is created when needed)
+    Format format = Format::wav;
     double outputRate = 48000.0;          // 44100 or 48000 (any rate with a small ratio to the project rate works)
-    int bitDepth = 24;                    // 16 or 24
-    bool dither = true;                   // TPDF dither, only for 16 bits
+    int bitDepth = 24;                    // WAV: 16 or 24
+    bool dither = true;                   // WAV: TPDF dither, only for 16 bits
+    Mp3Options mp3;                       // MP3 (no bit depth, no dither)
+    FlacOptions flac;                     // FLAC
+    OggOptions ogg;                       // Ogg Vorbis (no bit depth, no dither)
     juce::int64 start = 0;                // first timeline sample that is exported
     juce::int64 end = 0;                  // the sample after the last one that is exported
     RenderMode mode = RenderMode::offline;
@@ -98,6 +151,8 @@ struct Result
     bool cancelled = false;
     juce::String error;
     juce::File file;
+    Format format = Format::wav;
+    juce::int64 fileBytes = 0;            // size of the finished file
     juce::int64 framesWritten = 0;        // at the output rate
     double durationSeconds = 0.0;
     double peakDb = -200.0;               // highest sample of the exported signal, dBFS (-200 = silence)
@@ -105,6 +160,11 @@ struct Result
     int missingClips = 0;                 // clips whose audio file could not be read (they came out silent)
     double elapsedSeconds = 0.0;
 };
+
+/** About how large the file of these options will be for a song of `seconds` (WAV: exact; MP3 CBR: exact apart from the
+    few bytes of header; MP3 VBR, Ogg Vorbis: the typical bitrate of the quality; FLAC: about 60 % of the WAV size for
+    music; so only a guide). */
+juce::int64 estimateFileBytes (const Options&, double seconds);
 
 /** Renders the mixdown on the calling thread. `progress` (optional) gets 0..1; `cancel` (optional) stops it. The file
     is written under a temporary name and only replaces `options.file` when everything went well. */

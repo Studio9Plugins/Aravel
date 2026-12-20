@@ -1,5 +1,6 @@
 #include "ui/ExportMainMixComponent.h"
 #include "engine/AppPaths.h"
+#include "engine/Mp3Encoder.h"
 #include "project/NamedFiles.h"
 #include "ui/Colours.h"
 #include <cmath>
@@ -87,16 +88,20 @@ ExportMainMixComponent::ExportMainMixComponent (Setup setupToUse, AppSettings& a
     folderLabel.setText ("Folder", juce::dontSendNotification);
     nameLabel.setText ("File name", juce::dontSendNotification);
     formatLabel.setText ("Format", juce::dontSendNotification);
-    formatValue.setText ("WAV (PCM), stereo", juce::dontSendNotification);
+    mp3ModeLabel.setText ("Mode", juce::dontSendNotification);
+    mp3ValueLabel.setText ("Bitrate", juce::dontSendNotification);
+    mp3StereoLabel.setText ("Stereo", juce::dontSendNotification);
+    flacLevelLabel.setText ("Compression", juce::dontSendNotification);
+    oggQualityLabel.setText ("Quality", juce::dontSendNotification);
     rateLabel.setText ("Sample rate", juce::dontSendNotification);
     bitsLabel.setText ("Bit depth", juce::dontSendNotification);
     modeLabel.setText ("Render", juce::dontSendNotification);
     extensionLabel.setText (".wav", juce::dontSendNotification);
 
-    for (auto* l : { &folderLabel, &nameLabel, &formatLabel, &rateLabel, &bitsLabel, &modeLabel })
+    for (auto* l : { &folderLabel, &nameLabel, &formatLabel, &rateLabel, &bitsLabel, &modeLabel,
+                     &mp3ModeLabel, &mp3ValueLabel, &mp3StereoLabel, &flacLevelLabel, &oggQualityLabel })
         styleLabel (*l, colours::mutedText);
 
-    styleLabel (formatValue);
     styleLabel (extensionLabel, colours::mutedText);
 
     const auto savedFolder = settings.getExportFolder();
@@ -114,29 +119,85 @@ ExportMainMixComponent::ExportMainMixComponent (Setup setupToUse, AppSettings& a
 
     chooseButton.onClick = [this] { chooseFolder(); };
 
+    // ---- the format tabs: WAV and MP3 work, FLAC and Ogg Vorbis are shown but disabled until they are written
+    for (int i = 0; i < mixdown::numFormats; ++i)
+    {
+        const auto format = (mixdown::Format) i;
+        auto& button = formatButtons[i];
+        button.setButtonText (mixdown::formatName (format));
+        button.setClickingTogglesState (true);
+        button.setRadioGroupId (4711);
+        button.setColour (juce::TextButton::buttonColourId, colours::headerBg);
+        button.setColour (juce::TextButton::buttonOnColourId, colours::headerSelected);
+        button.setColour (juce::TextButton::textColourOffId, colours::mutedText);
+        button.setColour (juce::TextButton::textColourOnId, colours::text);
+        button.setConnectedEdges ((i > 0 ? juce::Button::ConnectedOnLeft : 0) | (i < mixdown::numFormats - 1 ? juce::Button::ConnectedOnRight : 0));
+
+        if (mixdown::isFormatAvailable (format))
+        {
+            button.onClick = [this, format] { if (formatButtons[(int) format].getToggleState()) formatChosen (format); };
+        }
+        else
+        {
+            button.setEnabled (false);
+            button.setTooltip (juce::String (mixdown::formatName (format)) + " export comes in the next version.");
+        }
+    }
+
     rateBox.addItem ("44.1 kHz", 1);
     rateBox.addItem ("48 kHz", 2);
-    int rate = settings.getExportSampleRate();
-
-    if (rate == 0)
-        rate = std::abs (projectRate - 44100.0) < 1.0 ? 44100 : 48000;   // the song's own rate when it is one of the two
-
-    rateBox.setSelectedId (rate == 44100 ? 1 : 2, juce::dontSendNotification);
 
     bitsBox.addItem ("16-bit", 1);
     bitsBox.addItem ("24-bit", 2);
-    bitsBox.setSelectedId (settings.getExportBitDepth() == 16 ? 1 : 2, juce::dontSendNotification);
 
-    ditherToggle.setToggleState (settings.getExportDither(), juce::dontSendNotification);
     ditherToggle.setTooltip ("Adds a tiny amount of noise before rounding to 16 bits, which keeps quiet passages and fade-outs "
                              "free of rounding distortion. Leave it on unless the file is processed further.");
+
+    mp3ModeBox.addItem ("CBR (constant bitrate)", 1);
+    mp3ModeBox.addItem ("VBR (variable bitrate)", 2);
+    mp3ModeBox.setTooltip ("CBR: every second of the song gets the same number of bits, the file size is known in advance. "
+                           "VBR: the encoder spends more bits where the music needs them, so the same quality needs a smaller file.");
+    mp3StereoBox.addItem ("Joint stereo", 1);
+    mp3StereoBox.addItem ("Stereo", 2);
+    mp3StereoBox.setTooltip ("Joint stereo shares what the two channels have in common and is the usual choice. "
+                             "Stereo codes both channels separately.");
+
+    for (int level = mixdown::minFlacLevel; level <= mixdown::maxFlacLevel; ++level)
+        flacLevelBox.addItem (juce::String (level) + (level == mixdown::minFlacLevel ? " (fastest, largest file)"
+                                                       : level == mixdown::defaultFlacLevel ? " (default)"
+                                                       : level == mixdown::maxFlacLevel ? " (slowest, smallest file)" : ""), level);
+
+    flacLevelBox.setTooltip ("FLAC is lossless: every level gives exactly the same audio. A higher level only takes longer to "
+                             "encode and makes the file a little smaller.");
+
+    for (int quality = 0; quality <= mixdown::maxOggQuality; ++quality)
+        oggQualityBox.addItem ("Quality " + juce::String (quality) + "  -  about " + juce::String (mixdown::oggTypicalKbps (quality)) + " kbps"
+                                   + (quality == 0 ? " (smallest)" : quality == mixdown::maxOggQuality ? " (best)" : ""), quality + 1);
+
+    oggQualityBox.setTooltip ("Ogg Vorbis uses a variable bitrate: the encoder spends more bits where the music needs them. "
+                              "The kbps shown is the typical average.");
 
     modeBox.addItem ("Offline (as fast as possible)", 1);
     modeBox.addItem ("Real time (at normal speed)", 2);
     modeBox.setSelectedId (settings.getExportRealtime() ? 2 : 1, juce::dontSendNotification);
 
-    for (auto* box : { &rateBox, &bitsBox, &modeBox })
+    for (auto* box : { &rateBox, &bitsBox, &modeBox, &mp3ValueBox, &mp3StereoBox, &flacLevelBox, &oggQualityBox })
         box->onChange = [this] { optionsChanged(); };
+
+    mp3ModeBox.onChange = [this]
+    {
+        // CBR and VBR have their own list in the same box; each remembers its last choice
+        const bool vbr = mp3ModeBox.getSelectedId() == 2;
+        const bool wasVbr = mp3ValueLabel.getText() == "Quality";   // what the list held until now
+
+        if (wasVbr && mp3ValueBox.getSelectedId() > 0)
+            settings.setExportMp3VbrQuality (mp3ValueBox.getSelectedId() - 1);
+        else if (! wasVbr)
+            settings.setExportMp3Bitrate (mp3ValueBox.getSelectedId());
+
+        fillMp3ValueBox (vbr, vbr ? settings.getExportMp3VbrQuality() : settings.getExportMp3Bitrate());
+        optionsChanged();
+    };
 
     ditherToggle.onClick = [this] { optionsChanged(); };
 
@@ -180,14 +241,26 @@ ExportMainMixComponent::ExportMainMixComponent (Setup setupToUse, AppSettings& a
 
     for (auto* c : std::initializer_list<juce::Component*> {
              &infoTrack, &infoRange, &infoStrip, &infoWarnings,
-             &folderLabel, &nameLabel, &formatLabel, &formatValue, &rateLabel, &bitsLabel, &modeLabel, &extensionLabel,
+             &folderLabel, &nameLabel, &formatLabel, &rateLabel, &bitsLabel, &modeLabel, &extensionLabel,
+             &mp3ModeLabel, &mp3ValueLabel, &mp3StereoLabel,
              &folderEditor, &nameEditor, &chooseButton, &rateBox, &bitsBox, &modeBox, &ditherToggle,
+             &mp3ModeBox, &mp3ValueBox, &mp3StereoBox, &flacLevelLabel, &flacLevelBox, &oggQualityLabel, &oggQualityBox,
+             &formatButtons[0], &formatButtons[1], &formatButtons[2], &formatButtons[3],
              &modeNote, &summaryLabel, &problemLabel, &exportButton, &cancelButton,
              &progressBar, &runningLabel, &resultLabel, &showButton, &closeButton })
         addAndMakeVisible (c);
 
+    // The tab that was used last (WAV when that format is not available), and its settings
+    currentFormat = (mixdown::Format) settings.getExportFormat();
+
+    if (! mixdown::isFormatAvailable (currentFormat))
+        currentFormat = mixdown::Format::wav;
+
+    formatButtons[(int) currentFormat].setToggleState (true, juce::dontSendNotification);
+    loadFormatValues (currentFormat);
+
     const int warningHeight = warningLines > 0 ? warningLines * 16 + 6 : 0;
-    setSize (640, 32 + 64 + warningHeight + 10 + 334 + 38);
+    setSize (640, 32 + 64 + warningHeight + 10 + 410 + 38);   // room for the MP3 tab, the tallest
 
     optionsChanged();
     showPage (Page::options);
@@ -260,20 +333,58 @@ void ExportMainMixComponent::resized()
     {
         auto row = nextRow (rowHeight);
         formatLabel.setBounds (row.removeFromLeft (labelWidth));
-        formatValue.setBounds (row);
+
+        for (auto& button : formatButtons)
+            button.setBounds (row.removeFromLeft (108));
     }
     {
         auto row = nextRow (rowHeight);
         rateLabel.setBounds (row.removeFromLeft (labelWidth));
         rateBox.setBounds (row.removeFromLeft (150));
     }
+
+    if (currentFormat == mixdown::Format::mp3)
+    {
+        {
+            auto row = nextRow (rowHeight);
+            mp3ModeLabel.setBounds (row.removeFromLeft (labelWidth));
+            mp3ModeBox.setBounds (row.removeFromLeft (220));
+        }
+        {
+            auto row = nextRow (rowHeight);
+            mp3ValueLabel.setBounds (row.removeFromLeft (labelWidth));
+            mp3ValueBox.setBounds (row.removeFromLeft (260));
+        }
+        {
+            auto row = nextRow (rowHeight);
+            mp3StereoLabel.setBounds (row.removeFromLeft (labelWidth));
+            mp3StereoBox.setBounds (row.removeFromLeft (150));
+        }
+    }
+    else if (currentFormat == mixdown::Format::oggVorbis)
     {
         auto row = nextRow (rowHeight);
-        bitsLabel.setBounds (row.removeFromLeft (labelWidth));
-        bitsBox.setBounds (row.removeFromLeft (150));
-        row.removeFromLeft (14);
-        ditherToggle.setBounds (row.removeFromLeft (170));
+        oggQualityLabel.setBounds (row.removeFromLeft (labelWidth));
+        oggQualityBox.setBounds (row.removeFromLeft (260));
     }
+    else   // WAV and FLAC: bit depth and dither; FLAC also has the compression level
+    {
+        {
+            auto row = nextRow (rowHeight);
+            bitsLabel.setBounds (row.removeFromLeft (labelWidth));
+            bitsBox.setBounds (row.removeFromLeft (150));
+            row.removeFromLeft (14);
+            ditherToggle.setBounds (row.removeFromLeft (170));
+        }
+
+        if (currentFormat == mixdown::Format::flac)
+        {
+            auto row = nextRow (rowHeight);
+            flacLevelLabel.setBounds (row.removeFromLeft (labelWidth));
+            flacLevelBox.setBounds (row.removeFromLeft (260));
+        }
+    }
+
     {
         auto row = nextRow (rowHeight);
         modeLabel.setBounds (row.removeFromLeft (labelWidth));
@@ -297,10 +408,13 @@ void ExportMainMixComponent::showPage (Page newPage)
     const bool onOptions = page == Page::options, onRunning = page == Page::running, onDone = page == Page::done;
 
     for (auto* c : std::initializer_list<juce::Component*> {
-             &folderLabel, &nameLabel, &formatLabel, &formatValue, &rateLabel, &bitsLabel, &modeLabel, &extensionLabel,
-             &folderEditor, &nameEditor, &chooseButton, &rateBox, &bitsBox, &modeBox, &ditherToggle,
+             &folderLabel, &nameLabel, &formatLabel, &rateLabel, &modeLabel, &extensionLabel,
+             &folderEditor, &nameEditor, &chooseButton, &rateBox, &modeBox,
+             &formatButtons[0], &formatButtons[1], &formatButtons[2], &formatButtons[3],
              &modeNote, &summaryLabel, &problemLabel, &exportButton })
         c->setVisible (onOptions);
+
+    updateFormatWidgets();
 
     progressBar.setVisible (onRunning);
     runningLabel.setVisible (onRunning);
@@ -317,10 +431,192 @@ int ExportMainMixComponent::selectedSampleRate() const   { return rateBox.getSel
 int ExportMainMixComponent::selectedBitDepth() const     { return bitsBox.getSelectedId() == 1 ? 16 : 24; }
 bool ExportMainMixComponent::realtimeSelected() const    { return modeBox.getSelectedId() == 2; }
 
+int ExportMainMixComponent::defaultSampleRate() const
+{
+    return std::abs (setup.source.sampleRate - 44100.0) < 1.0 ? 44100 : 48000;   // the song's own rate when it is one of the two
+}
+
+mixdown::Mp3Options ExportMainMixComponent::selectedMp3() const
+{
+    mixdown::Mp3Options mp3;
+    mp3.vbr = mp3ModeBox.getSelectedId() == 2;
+    mp3.jointStereo = mp3StereoBox.getSelectedId() != 2;
+
+    if (mp3.vbr)
+        mp3.vbrQuality = juce::jlimit (0, 9, mp3ValueBox.getSelectedId() - 1);   // the item ids are quality + 1
+    else if (Mp3Encoder::isValidBitrate (mp3ValueBox.getSelectedId()))
+        mp3.bitrateKbps = mp3ValueBox.getSelectedId();                           // the item ids are the kbps
+
+    return mp3;
+}
+
+mixdown::Options ExportMainMixComponent::currentOptions() const
+{
+    mixdown::Options options;
+    options.format = currentFormat;
+    options.outputRate = (double) selectedSampleRate();
+    options.bitDepth = selectedBitDepth();
+    options.dither = ditherToggle.getToggleState();
+    options.mp3 = selectedMp3();
+    options.flac.bitDepth = selectedBitDepth();
+    options.flac.dither = ditherToggle.getToggleState();
+    options.flac.compressionLevel = juce::jlimit (mixdown::minFlacLevel, mixdown::maxFlacLevel, flacLevelBox.getSelectedId());
+    options.ogg.quality = juce::jlimit (0, mixdown::maxOggQuality, oggQualityBox.getSelectedId() - 1);
+    return options;
+}
+
 juce::int64 ExportMainMixComponent::estimatedBytes() const
 {
     const double seconds = (double) (setup.range.end - setup.range.start) / juce::jmax (1.0, setup.source.sampleRate);
-    return (juce::int64) (seconds * selectedSampleRate() * 2.0 * (selectedBitDepth() / 8)) + 44;
+    return mixdown::estimateFileBytes (currentOptions(), seconds);
+}
+
+// ----------------------------------------------------------------------------------------------- format tabs
+void ExportMainMixComponent::fillMp3ValueBox (bool vbr, int selectedValue)
+{
+    mp3ValueBox.clear (juce::dontSendNotification);
+    mp3ValueLabel.setText (vbr ? "Quality" : "Bitrate", juce::dontSendNotification);
+
+    if (vbr)
+    {
+        for (int q = 0; q <= 9; ++q)
+            mp3ValueBox.addItem ("V" + juce::String (q) + (q == 0 ? " (best)" : q == 9 ? " (smallest)" : "")
+                                   + "  -  about " + juce::String (Mp3Encoder::typicalVbrKbps (q)) + " kbps", q + 1);
+
+        mp3ValueBox.setSelectedId (juce::jlimit (0, 9, selectedValue) + 1, juce::dontSendNotification);
+    }
+    else
+    {
+        for (int kbps : Mp3Encoder::validBitrates())
+            mp3ValueBox.addItem (juce::String (kbps) + " kbps" + (kbps == 320 ? " (highest)" : ""), kbps);
+
+        mp3ValueBox.setSelectedId (Mp3Encoder::isValidBitrate (selectedValue) ? selectedValue : 320, juce::dontSendNotification);
+    }
+}
+
+void ExportMainMixComponent::storeFormatValues (mixdown::Format format)
+{
+    if (format == mixdown::Format::mp3)
+    {
+        const auto mp3 = selectedMp3();
+        settings.setExportMp3SampleRate (selectedSampleRate());
+        settings.setExportMp3Vbr (mp3.vbr);
+
+        if (mp3.vbr)
+            settings.setExportMp3VbrQuality (mp3.vbrQuality);
+        else
+            settings.setExportMp3Bitrate (mp3.bitrateKbps);
+
+        settings.setExportMp3JointStereo (mp3.jointStereo);
+    }
+    else if (format == mixdown::Format::flac)
+    {
+        settings.setExportFlacSampleRate (selectedSampleRate());
+        settings.setExportFlacBitDepth (selectedBitDepth());
+        settings.setExportFlacDither (ditherToggle.getToggleState());
+        settings.setExportFlacLevel (juce::jlimit (mixdown::minFlacLevel, mixdown::maxFlacLevel, flacLevelBox.getSelectedId()));
+    }
+    else if (format == mixdown::Format::oggVorbis)
+    {
+        settings.setExportOggSampleRate (selectedSampleRate());
+        settings.setExportOggQuality (juce::jlimit (0, mixdown::maxOggQuality, oggQualityBox.getSelectedId() - 1));
+    }
+    else if (format == mixdown::Format::wav)
+    {
+        settings.setExportSampleRate (selectedSampleRate());
+        settings.setExportBitDepth (selectedBitDepth());
+        settings.setExportDither (ditherToggle.getToggleState());
+    }
+}
+
+void ExportMainMixComponent::loadFormatValues (mixdown::Format format)
+{
+    if (format == mixdown::Format::mp3)
+    {
+        int rate = settings.getExportMp3SampleRate();
+
+        if (rate == 0)
+            rate = defaultSampleRate();
+
+        rateBox.setSelectedId (rate == 44100 ? 1 : 2, juce::dontSendNotification);
+
+        const bool vbr = settings.getExportMp3Vbr();
+        mp3ModeBox.setSelectedId (vbr ? 2 : 1, juce::dontSendNotification);
+        fillMp3ValueBox (vbr, vbr ? settings.getExportMp3VbrQuality() : settings.getExportMp3Bitrate());
+        mp3StereoBox.setSelectedId (settings.getExportMp3JointStereo() ? 1 : 2, juce::dontSendNotification);
+    }
+    else if (format == mixdown::Format::flac)
+    {
+        int rate = settings.getExportFlacSampleRate();
+
+        if (rate == 0)
+            rate = defaultSampleRate();
+
+        rateBox.setSelectedId (rate == 44100 ? 1 : 2, juce::dontSendNotification);
+        bitsBox.setSelectedId (settings.getExportFlacBitDepth() == 16 ? 1 : 2, juce::dontSendNotification);
+        ditherToggle.setToggleState (settings.getExportFlacDither(), juce::dontSendNotification);
+        flacLevelBox.setSelectedId (settings.getExportFlacLevel(), juce::dontSendNotification);
+    }
+    else if (format == mixdown::Format::oggVorbis)
+    {
+        int rate = settings.getExportOggSampleRate();
+
+        if (rate == 0)
+            rate = defaultSampleRate();
+
+        rateBox.setSelectedId (rate == 44100 ? 1 : 2, juce::dontSendNotification);
+        oggQualityBox.setSelectedId (settings.getExportOggQuality() + 1, juce::dontSendNotification);
+    }
+    else
+    {
+        int rate = settings.getExportSampleRate();
+
+        if (rate == 0)
+            rate = defaultSampleRate();
+
+        rateBox.setSelectedId (rate == 44100 ? 1 : 2, juce::dontSendNotification);
+        bitsBox.setSelectedId (settings.getExportBitDepth() == 16 ? 1 : 2, juce::dontSendNotification);
+        ditherToggle.setToggleState (settings.getExportDither(), juce::dontSendNotification);
+    }
+
+    extensionLabel.setText (mixdown::fileExtension (format), juce::dontSendNotification);
+    updateFormatWidgets();
+}
+
+void ExportMainMixComponent::updateFormatWidgets()
+{
+    const bool onOptions = page == Page::options;
+    const bool mp3 = currentFormat == mixdown::Format::mp3;
+    const bool flac = currentFormat == mixdown::Format::flac;
+    const bool ogg = currentFormat == mixdown::Format::oggVorbis;
+
+    for (auto* c : std::initializer_list<juce::Component*> { &bitsLabel, &bitsBox, &ditherToggle })
+        c->setVisible (onOptions && ! mp3 && ! ogg);
+
+    for (auto* c : std::initializer_list<juce::Component*> { &flacLevelLabel, &flacLevelBox })
+        c->setVisible (onOptions && flac);
+
+    for (auto* c : std::initializer_list<juce::Component*> { &oggQualityLabel, &oggQualityBox })
+        c->setVisible (onOptions && ogg);
+
+    for (auto* c : std::initializer_list<juce::Component*> { &mp3ModeLabel, &mp3ModeBox, &mp3ValueLabel, &mp3ValueBox,
+                                                              &mp3StereoLabel, &mp3StereoBox })
+        c->setVisible (onOptions && mp3);
+
+    resized();
+}
+
+void ExportMainMixComponent::formatChosen (mixdown::Format format)
+{
+    if (format == currentFormat)
+        return;
+
+    storeFormatValues (currentFormat);   // each tab keeps its own settings
+    currentFormat = format;
+    settings.setExportFormat ((int) format);
+    loadFormatValues (format);
+    showProblem ({});
+    optionsChanged();
 }
 
 void ExportMainMixComponent::optionsChanged()
@@ -341,6 +637,9 @@ void ExportMainMixComponent::optionsChanged()
     const bool converts = std::abs (setup.source.sampleRate - (double) selectedSampleRate()) > 0.5;
 
     summaryLabel.setText ("About " + juce::File::descriptionOfSizeInBytes (estimatedBytes()) + ", "
+                            + (currentFormat == mixdown::Format::mp3 && selectedMp3().vbr ? "varies with the music, "
+                                : currentFormat == mixdown::Format::oggVorbis ? "varies with the music, "
+                                : currentFormat == mixdown::Format::flac ? "depends on the music, " : "")
                             + (converts ? "converted from the song's " + rateText (setup.source.sampleRate) + " to " + rateText (selectedSampleRate())
                                         : "the song's own sample rate, no conversion"),
                           juce::dontSendNotification);
@@ -392,11 +691,12 @@ void ExportMainMixComponent::startExport()
     }
 
     const auto typedName = nameEditor.getText().trim();
-    const auto name = namedfiles::cleanName (typedName, ".wav");
+    const juce::String extension = mixdown::fileExtension (currentFormat);
+    const auto name = namedfiles::cleanName (typedName, extension);
 
     if (name.isEmpty())
     {
-        showProblem ("Type a file name (the extension .wav is added for you).");
+        showProblem ("Type a file name (the extension " + extension + " is added for you).");
         return;
     }
 
@@ -434,7 +734,7 @@ void ExportMainMixComponent::startExport()
         return;
     }
 
-    const auto target = folder.getChildFile (name + ".wav");
+    const auto target = folder.getChildFile (name + extension);
 
     if (target.exists())
         confirmReplace (target);
@@ -465,17 +765,13 @@ void ExportMainMixComponent::beginRender (const juce::File& target)
         return;
 
     settings.setExportFolder (target.getParentDirectory().getFullPathName());
-    settings.setExportSampleRate (selectedSampleRate());
-    settings.setExportBitDepth (selectedBitDepth());
+    storeFormatValues (currentFormat);
+    settings.setExportFormat ((int) currentFormat);
     settings.setExportRealtime (realtimeSelected());
-    settings.setExportDither (ditherToggle.getToggleState());
     settings.save();
 
-    mixdown::Options options;
+    mixdown::Options options = currentOptions();
     options.file = target;
-    options.outputRate = (double) selectedSampleRate();
-    options.bitDepth = selectedBitDepth();
-    options.dither = ditherToggle.getToggleState();
     options.start = setup.range.start;
     options.end = setup.range.end;
     options.mode = realtimeSelected() ? mixdown::RenderMode::realtime : mixdown::RenderMode::offline;
@@ -572,11 +868,26 @@ void ExportMainMixComponent::finishRender()
     {
         juce::String text;
         text << "Exported to:\n" << result.file.getFullPathName() << "\n\n"
-             << clockText (result.durationSeconds) << " long, " << rateText (options.outputRate) << ", " << options.bitDepth
-             << "-bit stereo WAV, " << juce::File::descriptionOfSizeInBytes (result.file.getSize()) << "\n"
+             << clockText (result.durationSeconds) << " long, " << rateText (options.outputRate) << ", ";
+
+        if (options.format == mixdown::Format::mp3)
+            text << "stereo MP3 (" << (options.mp3.vbr ? "VBR V" + juce::String (options.mp3.vbrQuality) : "CBR " + juce::String (options.mp3.bitrateKbps) + " kbps")
+                 << (options.mp3.jointStereo ? ", joint stereo" : ", stereo") << "), ";
+        else if (options.format == mixdown::Format::flac)
+            text << options.flac.bitDepth << "-bit stereo FLAC (compression " << options.flac.compressionLevel << "), ";
+        else if (options.format == mixdown::Format::oggVorbis)
+            text << "stereo Ogg Vorbis (quality " << options.ogg.quality << ", about " << mixdown::oggTypicalKbps (options.ogg.quality) << " kbps), ";
+        else
+            text << options.bitDepth << "-bit stereo WAV, ";
+
+        text << juce::File::descriptionOfSizeInBytes (result.fileBytes > 0 ? result.fileBytes : result.file.getSize()) << "\n"
              << "Peak level: " << (result.peakDb <= -199.0 ? juce::String ("silence") : juce::String (result.peakDb, 1) + " dBFS") << "\n"
              << "Rendered " << (options.mode == mixdown::RenderMode::realtime ? "in real time" : "offline")
              << " in " << clockText (result.elapsedSeconds) << ".\n";
+
+        if ((options.format == mixdown::Format::mp3 || options.format == mixdown::Format::oggVorbis) && result.peakDb > -1.0 && result.peakDb > -199.0)
+            text << "\nNote: " << mixdown::formatName (options.format) << " encoding can add up to about 1 dB at the peaks when the file is decoded, so a peak this close to 0 dBFS "
+                 << "may clip in a player. Leave some headroom (Main's Gain, or its Limiter) if that matters.\n";
 
         if (result.clippedSamples > 0)
             text << "\nWARNING: " << juce::String (result.clippedSamples) << " samples were above 0 dBFS and are limited to full scale in the file. "

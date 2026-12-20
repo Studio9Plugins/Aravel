@@ -1,6 +1,7 @@
 #include "engine/MixdownExport.h"
 #include "dsp/ChannelStrip.h"
 #include "engine/ClipRender.h"
+#include "engine/Mp3Encoder.h"
 #include <algorithm>
 #include <cmath>
 #include <memory>
@@ -432,15 +433,284 @@ bool PcmWavWriter::close()
 // =========================================================================================================
 namespace
 {
-/** The end of the chain: sample rate conversion, rounding to 16 / 24 bits (16 bits with TPDF dither), the file. */
+/** Where the converted frames end up: the WAV writer or an encoder. It gets planar stereo floats exactly as they come
+    out of the resampler (not limited); each sink does its own rounding / limiting. */
+class Sink
+{
+public:
+    virtual ~Sink() = default;
+    virtual bool open (const juce::File& file, int sampleRate, juce::String& error) = 0;
+    virtual bool write (const float* const* planar, int numFrames) = 0;
+    virtual bool close() = 0;
+};
+
+/** Rounds floats to integer samples of 16 or 24 bits (16-bit with TPDF dither): shared by the WAV and FLAC sinks. */
+class Quantiser
+{
+public:
+    Quantiser (int bitDepth, bool ditherOn)
+        : dither (ditherOn && bitDepth == 16), scale ((double) (1 << (bitDepth - 1)))
+    {
+    }
+
+    /** The sample as an integer in the range of the bit depth (not shifted). */
+    juce::int32 quantise (float in, int channel) noexcept
+    {
+        double v = (double) in;
+
+        if (! std::isfinite (v))
+            v = 0.0;
+
+        double s = v * scale;
+
+        if (dither)
+            s += random01 (channel) - random01 (channel);   // triangular, +/- 1 LSB
+
+        s = std::floor (s + 0.5);
+        s = juce::jlimit (-scale, scale - 1.0, s);
+        return (juce::int32) s;
+    }
+
+private:
+    double random01 (int channel) noexcept
+    {
+        auto x = rng[channel];
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        rng[channel] = x;
+        return (double) (x >> 8) * (1.0 / 16777216.0);
+    }
+
+    const bool dither;
+    const double scale;
+    juce::uint32 rng[numOutputChannels] = { 0x1234567u, 0x9e3779b9u };
+};
+
+/** 16 or 24-bit PCM WAV: rounding (16 bits with TPDF dither) and the file. */
+class WavSink : public Sink
+{
+public:
+    WavSink (int bitDepth, bool ditherOn) : bits (bitDepth), quantiser (bitDepth, ditherOn) {}
+
+    bool open (const juce::File& file, int sampleRate, juce::String&) override
+    {
+        return writer.open (file, sampleRate, numOutputChannels, bits);
+    }
+
+    bool write (const float* const* in, int numFrames) override
+    {
+        interleaved.resize ((size_t) numFrames * numOutputChannels);
+
+        for (int i = 0; i < numFrames; ++i)
+            for (int c = 0; c < numOutputChannels; ++c)
+                interleaved[(size_t) (i * numOutputChannels + c)] = quantiser.quantise (in[c][i], c);
+
+        return writer.write (interleaved.data(), numFrames);
+    }
+
+    bool close() override   { return writer.close(); }
+
+private:
+    PcmWavWriter writer;
+    const int bits;
+    Quantiser quantiser;
+    std::vector<juce::int32> interleaved;
+};
+
+/** Opens `file` for writing from the start (an existing file is emptied). Null and `error` set when it cannot be created. */
+std::unique_ptr<juce::FileOutputStream> openOutputStream (const juce::File& file, juce::String& error)
+{
+    auto stream = std::make_unique<juce::FileOutputStream> (file);
+
+    if (stream->failedToOpen())
+    {
+        error = "The file cannot be created: " + stream->getStatus().getErrorMessage();
+        return nullptr;
+    }
+
+    stream->setPosition (0);
+    stream->truncate();
+    return stream;
+}
+
+/** FLAC through JUCE's FlacAudioFormat (libFLAC): the samples are rounded like WAV (16 bits with dither), so a 24-bit
+    FLAC holds exactly what the 24-bit WAV would hold. The writer finishes the file when it is deleted. */
+class FlacSink : public Sink
+{
+public:
+    explicit FlacSink (const FlacOptions& optionsToUse)
+        : options (optionsToUse), quantiser (optionsToUse.bitDepth, optionsToUse.dither)
+    {
+    }
+
+    bool open (const juce::File& file, int sampleRate, juce::String& error) override
+    {
+        target = file;
+        auto file_stream = openOutputStream (file, error);
+
+        if (file_stream == nullptr)
+            return false;
+
+        stream = file_stream.get();
+        std::unique_ptr<juce::OutputStream> out (std::move (file_stream));
+
+        juce::FlacAudioFormat format;
+        writer = format.createWriterFor (out, juce::AudioFormatWriterOptions{}.withSampleRate ((double) sampleRate)
+                                                                              .withNumChannels (numOutputChannels)
+                                                                              .withBitsPerSample (options.bitDepth)
+                                                                              .withQualityOptionIndex (options.compressionLevel));
+
+        if (writer == nullptr)
+        {
+            stream = nullptr;
+            error = "The FLAC encoder could not be started.";
+            return false;
+        }
+
+        return true;
+    }
+
+    bool write (const float* const* in, int numFrames) override
+    {
+        if (writer == nullptr || (stream != nullptr && stream->getStatus().failed()))
+            return false;
+
+        ints.resize ((size_t) numFrames * numOutputChannels);
+        const int shift = 32 - options.bitDepth;   // JUCE's writer wants the samples left-justified in 32 bits
+
+        for (int c = 0; c < numOutputChannels; ++c)
+            for (int i = 0; i < numFrames; ++i)
+                ints[(size_t) c * (size_t) numFrames + (size_t) i]
+                    = (juce::int32) ((juce::uint32) quantiser.quantise (in[c][i], c) << shift);
+
+        const int* channels[numOutputChannels + 1] = { ints.data(), ints.data() + numFrames, nullptr };
+        return writer->write (channels, numFrames);
+    }
+
+    bool close() override
+    {
+        if (writer == nullptr)
+            return false;
+
+        const bool streamOk = stream == nullptr || ! stream->getStatus().failed();
+        writer.reset();   // finishes the FLAC stream (and writes its header) and closes the file
+        stream = nullptr;
+        return streamOk && target.getSize() > 0;
+    }
+
+private:
+    FlacOptions options;
+    Quantiser quantiser;
+    juce::File target;
+    juce::FileOutputStream* stream = nullptr;   // owned by the writer
+    std::unique_ptr<juce::AudioFormatWriter> writer;
+    std::vector<juce::int32> ints;
+};
+
+/** Ogg Vorbis through JUCE's OggVorbisAudioFormat (libvorbis, variable bitrate). The floats are limited to +/-1; no dither. */
+class OggSink : public Sink
+{
+public:
+    explicit OggSink (const OggOptions& optionsToUse) : options (optionsToUse) {}
+
+    bool open (const juce::File& file, int sampleRate, juce::String& error) override
+    {
+        target = file;
+        auto file_stream = openOutputStream (file, error);
+
+        if (file_stream == nullptr)
+            return false;
+
+        stream = file_stream.get();
+        std::unique_ptr<juce::OutputStream> out (std::move (file_stream));
+
+        juce::OggVorbisAudioFormat format;
+        writer = format.createWriterFor (out, juce::AudioFormatWriterOptions{}.withSampleRate ((double) sampleRate)
+                                                                              .withNumChannels (numOutputChannels)
+                                                                              .withBitsPerSample (32)
+                                                                              .withQualityOptionIndex (options.quality));
+
+        if (writer == nullptr)
+        {
+            stream = nullptr;
+            error = "The Ogg Vorbis encoder could not be started.";
+            return false;
+        }
+
+        return true;
+    }
+
+    bool write (const float* const* in, int numFrames) override
+    {
+        if (writer == nullptr || (stream != nullptr && stream->getStatus().failed()))
+            return false;
+
+        for (int c = 0; c < numOutputChannels; ++c)
+        {
+            limited[c].resize ((size_t) numFrames);
+
+            for (int i = 0; i < numFrames; ++i)
+            {
+                const float v = in[c][i];
+                limited[c][(size_t) i] = std::isfinite (v) ? juce::jlimit (-1.0f, 1.0f, v) : 0.0f;
+            }
+        }
+
+        const float* channels[numOutputChannels] = { limited[0].data(), limited[1].data() };
+        return writer->writeFromFloatArrays (channels, numOutputChannels, numFrames);
+    }
+
+    bool close() override
+    {
+        if (writer == nullptr)
+            return false;
+
+        const bool streamOk = stream == nullptr || ! stream->getStatus().failed();
+        writer.reset();   // writes the end of the Ogg stream and closes the file
+        stream = nullptr;
+        return streamOk && target.getSize() > 0;
+    }
+
+private:
+    OggOptions options;
+    juce::File target;
+    juce::FileOutputStream* stream = nullptr;   // owned by the writer
+    std::unique_ptr<juce::AudioFormatWriter> writer;
+    std::vector<float> limited[numOutputChannels];
+};
+
+/** MP3 through LAME. The floats go to the encoder as they are (it limits them to full scale); no dither. */
+class Mp3Sink : public Sink
+{
+public:
+    explicit Mp3Sink (const Mp3Options& optionsToUse) : options (optionsToUse) {}
+
+    bool open (const juce::File& file, int sampleRate, juce::String& error) override
+    {
+        Mp3Encoder::Settings settings;
+        settings.sampleRate = sampleRate;
+        settings.vbr = options.vbr;
+        settings.bitrateKbps = options.bitrateKbps;
+        settings.vbrQuality = options.vbrQuality;
+        settings.jointStereo = options.jointStereo;
+        return encoder.open (file, settings, error);
+    }
+
+    bool write (const float* const* in, int numFrames) override   { return encoder.write (in[0], in[1], numFrames); }
+    bool close() override                                         { return encoder.close(); }
+
+private:
+    Mp3Options options;
+    Mp3Encoder encoder;
+};
+
+/** The end of the chain: sample rate conversion, the measuring of the level, and the sink. */
 class OutputStage
 {
 public:
-    OutputStage (double inputRate, const Options& options, PcmWavWriter& writerToUse)
-        : writer (writerToUse),
-          resampler (inputRate, options.outputRate, numOutputChannels),
-          dither (options.dither && options.bitDepth == 16),
-          scale ((double) (1 << (options.bitDepth - 1)))
+    OutputStage (double inputRate, double outputRate, Sink& sinkToUse)
+        : sink (sinkToUse), resampler (inputRate, outputRate, numOutputChannels)
     {
     }
 
@@ -449,13 +719,13 @@ public:
     bool push (const float* const* in, int numFrames)
     {
         if (resampler.isPassThrough())
-            return quantise (in, numFrames);
+            return deliver (in, numFrames);
 
         for (auto& v : resampled)
             v.clear();
 
         resampler.process (in, numFrames, resampled);
-        return writeResampled();
+        return deliverResampled();
     }
 
     bool finish()
@@ -467,7 +737,7 @@ public:
             v.clear();
 
         resampler.finish (resampled);
-        return writeResampled();
+        return deliverResampled();
     }
 
     double peak = 0.0;                  // linear, of the signal that is written
@@ -475,30 +745,17 @@ public:
     juce::int64 frames = 0;             // frames written
 
 private:
-    bool writeResampled()
+    bool deliverResampled()
     {
         if (resampled[0].empty())
             return true;
 
         const float* channels[numOutputChannels] = { resampled[0].data(), resampled[1].data() };
-        return quantise (channels, (int) resampled[0].size());
+        return deliver (channels, (int) resampled[0].size());
     }
 
-    double random01 (int channel) noexcept
+    bool deliver (const float* const* in, int numFrames)
     {
-        auto x = rng[channel];
-        x ^= x << 13;
-        x ^= x >> 17;
-        x ^= x << 5;
-        rng[channel] = x;
-        return (double) (x >> 8) * (1.0 / 16777216.0);
-    }
-
-    bool quantise (const float* const* in, int numFrames)
-    {
-        interleaved.resize ((size_t) numFrames * numOutputChannels);
-        const double lowest = -scale, highest = scale - 1.0;
-
         for (int i = 0; i < numFrames; ++i)
         {
             for (int c = 0; c < numOutputChannels; ++c)
@@ -515,36 +772,81 @@ private:
 
                 if (a > 1.0)
                     ++clipped;
-
-                double s = v * scale;
-
-                if (dither)
-                    s += random01 (c) - random01 (c);   // triangular, +/- 1 LSB
-
-                s = std::floor (s + 0.5);
-                s = juce::jlimit (lowest, highest, s);
-                interleaved[(size_t) (i * numOutputChannels + c)] = (juce::int32) s;
             }
         }
 
         frames += numFrames;
-        return writer.write (interleaved.data(), numFrames);
+        return sink.write (in, numFrames);
     }
 
-    PcmWavWriter& writer;
+    Sink& sink;
     Resampler resampler;
-    const bool dither;
-    const double scale;
     std::vector<float> resampled[numOutputChannels];
-    std::vector<juce::int32> interleaved;
-    juce::uint32 rng[numOutputChannels] = { 0x1234567u, 0x9e3779b9u };
 };
 } // namespace
+
+const char* formatName (Format format) noexcept
+{
+    switch (format)
+    {
+        case Format::wav:       return "WAV";
+        case Format::mp3:       return "MP3";
+        case Format::flac:      return "FLAC";
+        case Format::oggVorbis: return "Ogg Vorbis";
+    }
+
+    return "";
+}
+
+const char* fileExtension (Format format) noexcept
+{
+    switch (format)
+    {
+        case Format::wav:       return ".wav";
+        case Format::mp3:       return ".mp3";
+        case Format::flac:      return ".flac";
+        case Format::oggVorbis: return ".ogg";
+    }
+
+    return "";
+}
+
+bool isFormatAvailable (Format) noexcept
+{
+    return true;
+}
+
+int oggTypicalKbps (int quality) noexcept
+{
+    static const int kbps[11] = { 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 500 };
+    return kbps[juce::jlimit (0, maxOggQuality, quality)];
+}
+
+juce::int64 estimateFileBytes (const Options& options, double seconds)
+{
+    seconds = juce::jmax (0.0, seconds);
+
+    if (options.format == Format::mp3)
+    {
+        const double kbps = options.mp3.vbr ? (double) Mp3Encoder::typicalVbrKbps (options.mp3.vbrQuality)
+                                            : (double) options.mp3.bitrateKbps;
+        return (juce::int64) (seconds * kbps * 125.0);   // kbps x 1000 / 8 bytes per second
+    }
+
+    if (options.format == Format::oggVorbis)
+        return (juce::int64) (seconds * (double) oggTypicalKbps (options.ogg.quality) * 125.0);
+
+    if (options.format == Format::flac)
+        return (juce::int64) (seconds * options.outputRate * numOutputChannels * (options.flac.bitDepth / 8) * 0.6);
+
+    return (juce::int64) (seconds * options.outputRate * numOutputChannels * (options.bitDepth / 8)) + 44;
+}
 
 Result renderMainMix (const Source& source, const Options& options, std::atomic<double>* progress, const std::atomic<bool>* cancel)
 {
     Result result;
     result.file = options.file;
+    result.format = options.format;
     const double startedMs = juce::Time::getMillisecondCounterHiRes();
 
     auto finishWith = [&] (const juce::String& error) -> Result
@@ -559,9 +861,37 @@ Result renderMainMix (const Source& source, const Options& options, std::atomic<
     if (options.file == juce::File() || options.file.isDirectory())
         return finishWith ("There is no file name to export to.");
 
-    if (source.sampleRate <= 0.0 || options.outputRate <= 0.0 || options.end <= options.start
-        || (options.bitDepth != 16 && options.bitDepth != 24))
+    if (source.sampleRate <= 0.0 || options.outputRate <= 0.0 || options.end <= options.start)
         return finishWith ("The export settings are not valid.");
+
+    if (options.format == Format::wav && options.bitDepth != 16 && options.bitDepth != 24)
+        return finishWith ("The export settings are not valid.");
+
+    if (options.format == Format::flac)
+    {
+        if (options.flac.bitDepth != 16 && options.flac.bitDepth != 24)
+            return finishWith ("FLAC export supports 16 and 24 bits.");
+
+        if (options.flac.compressionLevel < minFlacLevel || options.flac.compressionLevel > maxFlacLevel)
+            return finishWith ("The FLAC compression level is not valid.");
+    }
+
+    if (options.format == Format::oggVorbis && (options.ogg.quality < 0 || options.ogg.quality > maxOggQuality))
+        return finishWith ("The Ogg Vorbis quality setting is not valid.");
+
+    if (options.format == Format::mp3)
+    {
+        const int rate = (int) std::lround (options.outputRate);
+
+        if (rate != 44100 && rate != 48000)
+            return finishWith ("MP3 export supports 44.1 and 48 kHz.");
+
+        if (! options.mp3.vbr && ! Mp3Encoder::isValidBitrate (options.mp3.bitrateKbps))
+            return finishWith ("The MP3 bitrate is not supported.");
+
+        if (options.mp3.vbr && (options.mp3.vbrQuality < 0 || options.mp3.vbrQuality > 9))
+            return finishWith ("The MP3 quality setting is not valid.");
+    }
 
     if (source.clips.empty())
         return finishWith ("There is nothing on the Main track to export.");
@@ -572,17 +902,29 @@ Result renderMainMix (const Source& source, const Options& options, std::atomic<
         return finishWith ("The export folder cannot be created: " + folderResult.getErrorMessage());
 
     juce::TemporaryFile temporary (options.file);   // the file only replaces an existing one when everything went well
-    PcmWavWriter writer;                            // (declared after the temporary file: closed before it is deleted)
 
-    if (! writer.open (temporary.getFile(), (int) std::lround (options.outputRate), numOutputChannels, options.bitDepth))
-        return finishWith ("The file cannot be created in " + options.file.getParentDirectory().getFullPathName()
-                           + ". Check that the folder exists and can be written to.");
+    std::unique_ptr<Sink> sink;
 
-    OutputStage stage (source.sampleRate, options, writer);
+    switch (options.format)
+    {
+        case Format::mp3:        sink = std::make_unique<Mp3Sink> (options.mp3); break;
+        case Format::flac:       sink = std::make_unique<FlacSink> (options.flac); break;
+        case Format::oggVorbis:  sink = std::make_unique<OggSink> (options.ogg); break;
+        case Format::wav:        sink = std::make_unique<WavSink> (options.bitDepth, options.dither); break;
+    }
+
+    juce::String openError;
+
+    if (! sink->open (temporary.getFile(), (int) std::lround (options.outputRate), openError))
+        return finishWith (openError.isNotEmpty() ? openError
+                                                  : "The file cannot be created in " + options.file.getParentDirectory().getFullPathName()
+                                                        + ". Check that the folder exists and can be written to.");
+
+    OutputStage stage (source.sampleRate, options.outputRate, *sink);
 
     if (! stage.isValid())
     {
-        writer.close();
+        sink->close();
         return finishWith ("Converting " + juce::String (source.sampleRate, 0) + " Hz to " + juce::String (options.outputRate, 0)
                            + " Hz is not supported.");
     }
@@ -605,7 +947,7 @@ Result renderMainMix (const Source& source, const Options& options, std::atomic<
     {
         if (isCancelled())
         {
-            writer.close();
+            sink->close();
             result.cancelled = true;
             return finishWith ("Cancelled");
         }
@@ -620,7 +962,7 @@ Result renderMainMix (const Source& source, const Options& options, std::atomic<
 
         if (! stage.push (planar, n))
         {
-            writer.close();
+            sink->close();
             return finishWith ("The file could not be written (disk full, or the file would be too long).");
         }
 
@@ -651,18 +993,18 @@ Result renderMainMix (const Source& source, const Options& options, std::atomic<
 
     if (isCancelled())
     {
-        writer.close();
+        sink->close();
         result.cancelled = true;
         return finishWith ("Cancelled");
     }
 
     if (! stage.finish())
     {
-        writer.close();
+        sink->close();
         return finishWith ("The file could not be written (disk full, or the file would be too long).");
     }
 
-    if (! writer.close())
+    if (! sink->close())
         return finishWith ("The file could not be completed.");
 
     if (! temporary.overwriteTargetFileWithTemporary())
@@ -670,6 +1012,7 @@ Result renderMainMix (const Source& source, const Options& options, std::atomic<
                            + ". Is it open in another program?");
 
     result.ok = true;
+    result.fileBytes = options.file.getSize();
     result.framesWritten = stage.frames;
     result.durationSeconds = (double) stage.frames / options.outputRate;
     result.peakDb = stage.peak > 0.0 ? 20.0 * std::log10 (stage.peak) : -200.0;

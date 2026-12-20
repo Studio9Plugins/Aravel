@@ -43,6 +43,9 @@ public:
     /** A message for the info line (a lock stopped an edit, a take was renamed ...). */
     std::function<void (const juce::String&)> onStatusMessage;
 
+    /** The USB Output drop-down of the Main track was changed: 0 = none, n = the n-th stereo pair of the model. */
+    std::function<void (int choice)> onMainOutputChosen;
+
     /** Call after the device profile (and so the track count) changes. */
     void rebuild();
 
@@ -161,6 +164,7 @@ private:
         TakesChangedCallback onTakesChanged;
         std::function<void (int, int, int, juce::int64, bool)> onClipDroppedOnTrack;
         std::function<void (const juce::String&)> onStatusMessage;
+        std::function<void (int)> onMainOutputChosen;
 
         void rebuild();
         void refreshRows();

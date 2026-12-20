@@ -64,6 +64,29 @@ TrackRow::TrackRow (Project& p, const ViewSettings& v, int activeIndex)
     addAndMakeVisible (meter);
     meter.setVisible (view.showMeters);
 
+    // Main track: the USB Output choice of Settings > Device & audio, shown while the track is expanded.
+    if (track().isMain)
+    {
+        const auto& profile = project.profile();
+        outputLabel.setText ("USB Output", juce::dontSendNotification);
+        outputLabel.setFont (juce::FontOptions (12.0f));
+        outputLabel.setColour (juce::Label::textColourId, colours::mutedText);
+        outputLabel.setMinimumHorizontalScale (1.0f);
+
+        for (int choice = 0; choice < profile.getNumMainOutputChoices(); ++choice)
+            outputBox.addItem (profile.getMainOutputLabel (choice), choice + 1);
+
+        outputBox.setSelectedId (profile.clampMainOutputChoice (project.mainOutput) + 1, juce::dontSendNotification);
+        outputBox.setWantsKeyboardFocus (false);
+        outputBox.onChange = [this]
+        {
+            if (onMainOutputChosen != nullptr)
+                onMainOutputChosen (outputBox.getSelectedId() - 1);
+        };
+        addChildComponent (outputLabel);
+        addChildComponent (outputBox);
+    }
+
     takesButton.setClickingTogglesState (true);
     takesButton.setColour (juce::TextButton::buttonOnColourId, colours::accent.darker (0.4f));
     takesButton.onClick = [this]
@@ -112,6 +135,10 @@ void TrackRow::updateButtonStates()
     muteButton.setEnabled (usable && ! recordingThisTrack && hasPlayback);
     soloButton.setEnabled (usable && ! recordingThisTrack && hasPlayback);
     nameLabel.setAlpha (usable ? 1.0f : 0.5f);
+
+    if (track().isMain)   // the choice may have been changed in Settings
+        outputBox.setSelectedId (project.profile().clampMainOutputChoice (project.mainOutput) + 1, juce::dontSendNotification);
+
     repaint();
 }
 
@@ -616,6 +643,19 @@ void TrackRow::resized()
     muteButton.setBounds (row2.removeFromLeft (26));  row2.removeFromLeft (4);
     soloButton.setBounds (row2.removeFromLeft (26));  row2.removeFromLeft (8);
     takesButton.setBounds (row2);
+
+    // Main track, expanded: the USB Output drop-down under R / M / S and Takes (above the take lanes)
+    const bool showOutput = track().isMain && track().heightMultiplier == 2;
+    outputLabel.setVisible (showOutput);
+    outputBox.setVisible (showOutput);
+
+    if (showOutput)
+    {
+        h.removeFromTop (6);
+        auto row3 = h.removeFromTop (22);
+        outputLabel.setBounds (row3.removeFromLeft (76));
+        outputBox.setBounds (row3);
+    }
 
     // Each take lane has its two buttons under the take's name.
     const int firstTakeY = mainLaneHeight();

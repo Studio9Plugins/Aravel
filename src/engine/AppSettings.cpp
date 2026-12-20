@@ -1,5 +1,6 @@
 #include "engine/AppSettings.h"
 #include "engine/AppPaths.h"
+#include "engine/Mp3Encoder.h"
 
 namespace ts9
 {
@@ -137,6 +138,125 @@ void AppSettings::setExportRealtime (bool realtime)   { props->setValue ("export
 
 bool AppSettings::getExportDither() const             { return props->getBoolValue ("exportDither", true); }
 void AppSettings::setExportDither (bool dither)       { props->setValue ("exportDither", dither); }
+
+bool AppSettings::getStripPanelVisible() const        { return props->getBoolValue ("stripPanelVisible", true); }
+void AppSettings::setStripPanelVisible (bool visible) { props->setValue ("stripPanelVisible", visible); }
+
+int AppSettings::getExportFormat() const
+{
+    const int format = props->getIntValue ("exportFormat", 0);
+    return (format >= 0 && format <= 3) ? format : 0;
+}
+
+void AppSettings::setExportFormat (int format)
+{
+    if (format >= 0 && format <= 3)
+        props->setValue ("exportFormat", format);
+}
+
+int AppSettings::getExportMp3SampleRate() const
+{
+    const int rate = props->getIntValue ("exportMp3SampleRate", 0);
+    return (rate == 44100 || rate == 48000) ? rate : 0;
+}
+
+void AppSettings::setExportMp3SampleRate (int rate)
+{
+    if (rate == 44100 || rate == 48000)
+        props->setValue ("exportMp3SampleRate", rate);
+}
+
+bool AppSettings::getExportMp3Vbr() const             { return props->getBoolValue ("exportMp3Vbr", false); }
+void AppSettings::setExportMp3Vbr (bool vbr)          { props->setValue ("exportMp3Vbr", vbr); }
+
+int AppSettings::getExportMp3Bitrate() const
+{
+    const int kbps = props->getIntValue ("exportMp3Bitrate", 320);
+    return Mp3Encoder::isValidBitrate (kbps) ? kbps : 320;
+}
+
+void AppSettings::setExportMp3Bitrate (int kbps)
+{
+    if (Mp3Encoder::isValidBitrate (kbps))
+        props->setValue ("exportMp3Bitrate", kbps);
+}
+
+int AppSettings::getExportMp3VbrQuality() const
+{
+    const int q = props->getIntValue ("exportMp3VbrQuality", 2);
+    return (q >= 0 && q <= 9) ? q : 2;
+}
+
+void AppSettings::setExportMp3VbrQuality (int q)
+{
+    if (q >= 0 && q <= 9)
+        props->setValue ("exportMp3VbrQuality", q);
+}
+
+bool AppSettings::getExportMp3JointStereo() const     { return props->getBoolValue ("exportMp3JointStereo", true); }
+void AppSettings::setExportMp3JointStereo (bool joint) { props->setValue ("exportMp3JointStereo", joint); }
+
+int AppSettings::getExportFlacSampleRate() const
+{
+    const int rate = props->getIntValue ("exportFlacSampleRate", 0);
+    return (rate == 44100 || rate == 48000) ? rate : 0;
+}
+
+void AppSettings::setExportFlacSampleRate (int rate)
+{
+    if (rate == 44100 || rate == 48000)
+        props->setValue ("exportFlacSampleRate", rate);
+}
+
+int AppSettings::getExportFlacBitDepth() const
+{
+    return props->getIntValue ("exportFlacBitDepth", 24) == 16 ? 16 : 24;
+}
+
+void AppSettings::setExportFlacBitDepth (int bits)
+{
+    if (bits == 16 || bits == 24)
+        props->setValue ("exportFlacBitDepth", bits);
+}
+
+bool AppSettings::getExportFlacDither() const         { return props->getBoolValue ("exportFlacDither", true); }
+void AppSettings::setExportFlacDither (bool dither)   { props->setValue ("exportFlacDither", dither); }
+
+int AppSettings::getExportFlacLevel() const
+{
+    const int level = props->getIntValue ("exportFlacLevel", 5);
+    return (level >= 1 && level <= 8) ? level : 5;
+}
+
+void AppSettings::setExportFlacLevel (int level)
+{
+    if (level >= 1 && level <= 8)
+        props->setValue ("exportFlacLevel", level);
+}
+
+int AppSettings::getExportOggSampleRate() const
+{
+    const int rate = props->getIntValue ("exportOggSampleRate", 0);
+    return (rate == 44100 || rate == 48000) ? rate : 0;
+}
+
+void AppSettings::setExportOggSampleRate (int rate)
+{
+    if (rate == 44100 || rate == 48000)
+        props->setValue ("exportOggSampleRate", rate);
+}
+
+int AppSettings::getExportOggQuality() const
+{
+    const int q = props->getIntValue ("exportOggQuality", 6);
+    return (q >= 0 && q <= 10) ? q : 6;
+}
+
+void AppSettings::setExportOggQuality (int q)
+{
+    if (q >= 0 && q <= 10)
+        props->setValue ("exportOggQuality", q);
+}
 
 bool AppSettings::getLatencyAuto() const              { return props->getBoolValue ("latencyAuto", true); }
 void AppSettings::setLatencyAuto (bool automatic)     { props->setValue ("latencyAuto", automatic); }

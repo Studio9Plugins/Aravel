@@ -6,9 +6,9 @@ By Studio9.
 
 A deliberately small, DAW-less multitrack recorder and editor for the **TASCAM Model 12/16/24**.
 
-Aravel records the mixer's USB channels to tracks, plays them back into the mixer's channel strips, and (planned) can follow the unit's own transport. It is meant as an improved, extended take on the onboard SD card recorder, without the setup of a full DAW.
+Aravel records the mixer's USB channels to tracks, plays them back into the mixer's channel strips, and has its own transport (it does not follow the unit's). It is meant as an improved, extended take on the onboard SD card recorder, without the setup of a full DAW.
 
-> **Status: version 0.3.3 Beta.** (0.3.3: the setup check (audio ping test) first shows a warning with Ready and Cancel buttons: make sure the mixer is set up as in the Quick Start Guide, a loud ping is sent to all channels and a wrong setup may damage speakers or hearing; Cancel sends nothing, Run again asks again. 0.3.2: the transport (buttons, clock, bars, BPM, time signature) moved 220 px to the right, and a new **All Channel Strips** switch (same picture as the track's Channel Strip switch, on by default) sits where the transport started: off bypasses the Channel Strip of every track (playback, monitoring and the Main export), on gives every track its own Channel Strip setting back; the tracks' own switches are not changed, the selected track's switch shows off and is locked meanwhile; the choice is not saved with the song. 0.3.1: the Export Main Mix window no longer reports a missing START flag (the START flag always exists, at 0:00 until moved), a Real time export now plays Main through its USB output while it renders (the other tracks are silenced for the export and play normally afterwards; Offline is silent), and the selected track is much easier to see (lighter blue header and lane, orange bar at the left edge). 0.3.0: **File > Export Main Mix...** renders the Main track as a stereo WAV song mixdown, see [Export Main Mix](#export-main-mix). 0.2.0: a take can be renamed (double-click its name in the Takes block, Enter saves, Escape cancels); a clip can be locked or unlocked from its right-click menu: a locked clip is shown in a red shade and cannot be moved, trimmed, faded, split, merged or deleted, a comp skips it, its take cannot be deleted, and a copy of it (copy, paste, duplicate, Ctrl-drag) is unlocked; locked clips are saved with the song. 0.1.14: 0.1.14: a clip can be dragged from one track to another: it moves (the clip is only reassigned), or with Ctrl held it is copied and the copy is a new take of the destination track; a mono clip on a stereo track and a stereo clip on a mono track ask first; one Undo reverses both tracks. 0.1.13: the ruler shows the time under each bar number (HH:mm.ss zoomed out, mm.ss.mmm with milliseconds zoomed in from 100% zoom; left out where the bars are too close), the START and END flags show their time, and a time flag follows the playhead; deleting a take lane also deletes the clips on the track that play that take (Undo brings both back); lower CPU use: Tape Saturation has a cheap path for quiet signals (idle inputs), the track gains use whole-block operations when they are not moving, and denormal numbers are flushed in the audio callback. 0.1.12: the Punch button moved to the header toolbar (left of Snap, with PunchOn / PunchOff pictures) and a new Loop button (LoopOn / LoopOff) records the punch region again and again until the take limit; new Options menu (Punch, Loop) right of Edit; the tracks panel shows the word PUNCH where the button was. 0.1.11: the Channel Strip panel shows the preset of the selected track ("Preset: Vocals", "Preset: None" for a song that was just opened); zoomed in, the lane grid also shows 1/2 and 1/4 beat lines; the top-left corner of the tracks panel says SONG; CI: macOS build for 10.13 and later (Intel), the macOS .dmg is delivered inside a .zip, the Linux package is a .zip. 0.1.10: File > Song Templates saves and loads the channel strip settings and the track names of all tracks (`Documents/Aravel/Templates/<Name>.template`); the Presets button sits to the right of the CHANNEL STRIP heading; every second track lane has a hint of yellow; the Settings screen and the setup check no longer complain that the device is "not a Model 12" (all Model mixers use the driver "Model Mixer ASIO"). 0.1.9: channel strip user presets: a Presets button under the Channel Strip switch and File > Channel Strip Presets save, load and delete presets in `Documents/Aravel/Presets/` (`<Name>.preset`, JSON); saving over an existing preset asks first, and a damaged, foreign or newer-format preset file is refused with an explanation. 0.1.8: the song file is now `<Name>.aravel` (still JSON inside; autosave `<Name>.autosave.aravel`, backup `<Name>.aravel.bak`; earlier `.json` songs are not opened); the logo reads "ARAVEL - MTR by Studio9"; smaller Channel Strip switches and 1 px module outlines; the Settings device page no longer overlaps. 0.1.7: new Duplicate Clip toolbar button (between Paste and Delete); each Channel Strip module sits in a rounded orange outline; the enable checkboxes are now picture switches (ToggleOn / ToggleOff) with the text to the right; names: Channel Strip (was Bypass all), Track Gain, Phase, High Pass (gate detector), EQ, Low Cut (EQ high-pass). 0.1.6: the header toolbar is Undo | Redo | Snap on/off | Grid size | Copy | Paste | Duplicate | Delete | Split | Merge | Zoom in | Zoom out | Zoom fit, with a vertical bar between the groups; Copy, Paste and the three Zoom buttons are new pictures buttons (the zoom buttons moved from the bottom of the track headers; the zoom percentage stays there); the Takes block is lighter than the track and indented. 0.1.5: in the track headers the level meter sits under the track name (more room for a long name); the track height button, the Takes button (picture plus the take count as N/16) and the Use Take / Delete Take buttons show pictures with tooltips instead of text. 0.1.4: the header toolbar is Snap on/off | Snap grid | Split | Merge | Delete | Undo | Redo; the buttons show pictures with tooltips instead of text, and Snap on/off is a toggle button (SnapOn / SnapOff picture) instead of a checkbox. 0.1.1: the window opens at 1200 x 700; the EQ frequency boxes show one unit; the Snap value is active at start, with a Snap checkbox and the N key; R starts recording. Beta label: CI builds for Linux, Windows and macOS added; no feature changes since 0.0.39.) A working recorder and editor prototype: it records armed tracks to disk (crash-safe, with a live waveform), plays clips back to the mixer, and edits clips (move, trim, split, copy, paste, duplicate, fades, delete, undo/redo). Recording now follows the Model 12's real channel format (6 mono, 2 stereo pairs, Main); projects are saved in a project folder (0.0.21); the five channel strip modules, Tape Saturation (0.0.32), Gain (0.0.33: Clip Gain and Phase Invert), Gate/Expander (0.0.34), Compressor (0.0.35, gain reduction meters and a scrolling strip panel in 0.0.36) the 5 Band EQ (0.0.37) and the Limiter (0.0.38), are in, which completes the channel strip modules; the other strip modules and sync are still to come. See the [roadmap](#roadmap).
+> **Status: version 0.3.9 Beta.** Recording, playback, clip editing, takes and comping, punch in/out with loop, input monitoring, the channel strip (six modules, presets, song templates), projects with autosave, and **Export Main Mix** (WAV, MP3, FLAC and Ogg Vorbis) are in. See [Features](#features) and the [Roadmap](#roadmap).
 
 ## Goals
 
@@ -20,7 +20,7 @@ Aravel records the mixer's USB channels to tracks, plays them back into the mixe
 
 ## Supported device
 
-Aravel supports the **TASCAM Model 12, Model 16 and Model 24** (since 0.0.27). The **first start** asks which model you record with (or lets you open an existing project). **File > New Project** asks for the model (12, 16 or 24, the last one used is the default) and creates the project with that model's mono and stereo tracks. **The model is fixed when the project is created**: the Project settings page shows it read-only, Save As keeps it, and opening a project of another model switches the tracks and the audio engine to that model. A project file without a model field (all earlier projects) is a Model 12 project. 
+Aravel supports the **TASCAM Model 12, Model 16 and Model 24**. The **first start** asks which model you record with (or lets you open an existing project). **File > New Project** asks for the model (12, 16 or 24, the last one used is the default) and creates the project with that model's mono and stereo tracks. **The model is fixed when the project is created**: the Project settings page shows it read-only, Save As keeps it, and opening a project of another model switches the tracks and the audio engine to that model. A project file without a model field (all earlier projects) is a Model 12 project. 
 
 **Track layouts per model** (USB record channels / returns):
 
@@ -32,7 +32,7 @@ Aravel supports the **TASCAM Model 12, Model 16 and Model 24** (since 0.0.27). T
 
 The Main bus is recorded but has no return channel of its own.
 
-**Audio interfaces with fewer channels (since 0.0.28).** If the connected audio interface has fewer USB inputs and outputs than the project's model, the app simply uses the available channels for the first tracks and **disables the remaining tracks** (they cannot be armed, recorded or played; their clips stay in the project), and shows a message saying how many channels the interface offers and which tracks are disabled. For example a basic 8-in/8-out interface gives tracks 1 to 6 and the stereo track 7/8 on a Model 12 project; track 9/10 and Main 11/12 are disabled. A disabled track is dimmed ("Off: the audio device has no USB channel ..."), cannot be armed, recorded, muted or soloed; the header shows how many tracks are off. A Main output pair that the interface does not have is ignored (Main then has no USB output). The tracks come back as soon as a device with enough channels is selected.
+**Audio interfaces with fewer channels.** If the connected audio interface has fewer USB inputs and outputs than the project's model, the app simply uses the available channels for the first tracks and **disables the remaining tracks** (they cannot be armed, recorded or played; their clips stay in the project), and shows a message saying how many channels the interface offers and which tracks are disabled. For example a basic 8-in/8-out interface gives tracks 1 to 6 and the stereo track 7/8 on a Model 12 project; track 9/10 and Main 11/12 are disabled. A disabled track is dimmed ("Off: the audio device has no USB channel ..."), cannot be armed, recorded, muted or soloed; the header shows how many tracks are off. A Main output pair that the interface does not have is ignored (Main then has no USB output). The tracks come back as soon as a device with enough channels is selected.
 
 The tracks follow the mixer's own channel format (Model 12 shown; the other models are in the table above):
 
@@ -49,8 +49,6 @@ The tracks follow the mixer's own channel format (Model 12 shown; the other mode
 - A stereo track is one stereo WAV file and one clip. Its two channels are always edited together.
 - USB audio is 12 in / 10 out. The sample rate follows the device (44.1 or 48 kHz).
 
-> Since 0.0.11 the app shows these nine tracks and records them (a stereo track is recorded as one stereo WAV file). Stereo tracks play back to USB outputs 7/8 and 9/10 and draw their left channel above the right one.
-
 ## Features
 
 **Working now**
@@ -59,9 +57,9 @@ The tracks follow the mixer's own channel format (Model 12 shown; the other mode
 - **Clean Unused Files (File menu):** lists the `.wav` files in the project's `audio/` folder that no clip and no take uses (deleted clips, deleted takes, the sources of a merge ...) and, after you confirm, deletes them for good (this cannot be undone) and removes the take folders that become empty. Deleting a clip never deletes its file by itself. The project is saved first if it has unsaved changes (so the saved project never needs a deleted file), and the undo history is cleared (it could bring back a clip whose file is gone). Only `.wav` files inside the project's audio folder are ever touched; files elsewhere and other file types are left alone. Not available while recording.
 - **Autosave (File > Autosave):** Off, every minute, 2 (default), 5 or 10 minutes. While there are unsaved changes, a copy of the song is written to `<Name>.autosave.aravel` in the song folder once the interval has passed (it starts with the first change after a save). The song file `<Name>.aravel` is only ever written by Save, so an autosave never replaces what you saved. Not while recording. Save, "Don't save" and undoing back to the saved state delete the autosave file. If the app closed unexpectedly, the next time the project is opened it asks "Recover unsaved changes?": Recover loads the autosaved state (shown as changed, press Save to keep it), Discard deletes it. The interval is an app setting, not part of the project.
 - **Projects (File menu):** a project (a "song") is a folder with a JSON file of the same name and an `audio/` folder: `Documents/Aravel/Song/Let It Be/Let It Be.aravel`. **New Project**, **Open Project**, **Save**, **Save As** and **Show Project Folder** are in the File menu (native menu on macOS, a menu bar at the top of the window elsewhere); `Ctrl+N`, `Ctrl+O`, `Ctrl+S`, `Ctrl+Shift+S` (`Cmd` on macOS). The window title shows the project name, with a `*` when there are unsaved changes (undoing back to the saved state clears it). Closing the app, or opening or creating another project, asks "Save changes?" (Save / Don't save / Cancel). Saved: tempo and time signature, song and punch markers, track names, arm/mute/solo, track heights, clips with fades, takes (and the comp lane). Not saved: the undo history, the zoom and scroll position, and the app settings (device, Main shown, Main output ...), which stay in the app's own settings file. At the first start the app opens an empty project called "Untitled" in `Documents/Aravel/Song/Untitled/`; the next starts open the project of the last run. **Save As** on "Untitled" moves it to the name you choose (no "Untitled" is left behind); Save As on any other project makes a full copy, audio included, and opens the copy. Recordings and Merge Clips write into the project's `audio/` folder. When a project is opened, audio files that are missing are listed (the clips stay and play silence until the files are back), and a warning appears if the project's sample rate differs from the device's. The song file is written safely and the previous version is kept as `<Name>.aravel.bak`. If you rename a song folder in your file manager, the one `.aravel` file in it is still found, and the next save gives it the right name.
-- Settings window (header "Settings" button): audio device, driver, sample rate, buffer size and channels (JUCE's device selector), where Main plays to, latency compensation, a **Project** tab, a Recording tab (pre-roll) and the Interface tab (Main track shown, meters). The choices are kept between runs; on the first run the Model 12 is picked if it is connected (ASIO first).
-- Setup check (Settings > Run setup check): a short test pulse is played on each of the 10 USB outputs in turn and recorded back from Main 11/12. It checks the device (is it the Model 12, 12 in / 10 out active, 44.1 or 48 kHz / 24-bit), tells you for each track whether the pulse arrived ("No signal: set channel N MODE to PC", "Low level: check channel N fader and pan"), measures the round-trip latency and can copy the report. For the test, put the channels in PC mode, with the faders up and Main on.
-- Takes and comping: every recording pass on a track is a **take** (up to 16 per track; recording is refused when a track is full, delete one first). A new take also goes on top of the track's own lane (the **comp lane**, which is what plays), crossfaded with what was there. The **Takes N** button in the track header shows the take lanes under the track, newest last. To comp, drag across a take lane: that range of the take replaces the comp lane over the same range (cut with a crossfade of at least 10 ms at each end). Every take lane has a **Use Take** button (the whole take replaces the comp lane over its length) and a **Delete Take** button; double-clicking a take lane also uses the whole take. A bar along the top of a take lane shows where the comp lane uses it. Deleting a take keeps the audio file, and comp clips made from it keep playing. All of it can be undone.
+- Settings window (File > Settings): audio device, driver, sample rate, buffer size and channels (JUCE's device selector), where Main plays to, latency compensation, a **Project** tab, a Recording tab (pre-roll) and the Interface tab (Main track shown, meters). The choices are kept between runs; on the first run the Model 12 is picked if it is connected (ASIO first).
+- Setup check (File > Settings, Device & audio page: Run setup check): a short test pulse is played on each of the 10 USB outputs in turn and recorded back from Main 11/12. It checks the device (is it the Model 12, 12 in / 10 out active, 44.1 or 48 kHz / 24-bit), tells you for each track whether the pulse arrived ("No signal: set channel N MODE to PC", "Low level: check channel N fader and pan"), measures the round-trip latency and can copy the report. For the test, put the channels in PC mode, with the faders up and Main on.
+- Takes and comping: every recording pass on a track is a **take** (up to 16 per track; recording is refused when a track is full, delete one first). A new take also goes on top of the track's own lane (the **comp lane**, which is what plays), crossfaded with what was there. The **Takes N** button in the track header shows the take lanes under the track, newest last. To comp, drag across a take lane: that range of the take replaces the comp lane over the same range (cut with a crossfade of at least 10 ms at each end). Every take lane has a **Use Take** button (the whole take replaces the comp lane over its length) and a **Delete Take** button; double-clicking a take lane also uses the whole take. A bar along the top of a take lane shows where the comp lane uses it. Deleting a take also deletes the track's clips that play its file (the audio file itself is kept until File > Clean Unused Files). All of it can be undone.
 - **Merge Clips** (header button, Merge picture): joins all the clips of the selected track into one new WAV file, rendered as they play (fades, crossfades, later clips on top, a mono clip on a stereo track as dual mono). The track then holds that one clip, which is also kept as a new take.
 - **Song markers:** "Set Start" and "Set End" (above the track headers) put the song start and end markers at the playhead, and the markers can be dragged on the ruler (right-click a marker to clear it). Rewind goes to the song start, and the playhead stops at the song end marker, also while recording (the take is closed and saved). The lanes outside the song are dimmed.
 - **Horizontal zoom:** the zoom in / zoom out / zoom fit buttons in the header toolbar, **Ctrl+wheel** (zooms around the mouse), or the `-` and `+` keys; the percentage is shown between the buttons (100% = 30 pixels per second). The buttons keep the playhead where it is on the screen. **Fit** shows the song (start to end marker) when an end marker is set, otherwise everything recorded so far. Zoomed out, the bar marks thin out (every 2nd, 4th ... bar); zoomed in, beat lines appear in the lanes.
@@ -77,17 +75,14 @@ The tracks follow the mixer's own channel format (Model 12 shown; the other mode
 - While a track is recording, its Rec, Mute and Solo buttons are locked until the recording stops.
 - Clips with waveforms, horizontal and vertical scrolling, the playhead follows while playing.
 - Click or drag the ruler to move the playhead. Hold the fast-rewind / fast-forward buttons to move it at 2x speed.
-- Clip editing: select, move (snap to Off, Bar, Beat, 1/2 beat or 1/4 beat), trim by dragging an edge, split at the playhead, copy, paste (at the playhead, on the selected track), duplicate, delete (the WAV file is kept), undo and redo.
+- Clip editing: select, move (snap to Off, Bar, Beat, 1/2 beat or 1/4 beat; a clip can also be dragged to another track, and `Ctrl`-drag copies it there as a new take, asking first when a mono clip meets a stereo track or the other way round), trim by dragging an edge, split at the playhead, copy, paste (at the playhead, on the selected track), duplicate, delete (the WAV file is kept), undo and redo.
 - Clip fades: every clip has its own fade-in and fade-out. Select the clip and drag the square handles at its top corners, or right-click the clip for presets (None, 10 ms, 50 ms, 100 ms, 250 ms, 500 ms, 1 s) and "Clear fades".
 - Crossfades: where a later clip overlaps an earlier one, it crossfades in and out over at least 10 ms (equal power). A longer fade-in or fade-out on that clip makes the crossfade longer. Clips that only touch, such as the two halves of a split, are not changed.
 
-**Next (v1)**
+**Next**
 
+- Export: tags (title and so on) for MP3, FLAC and Ogg Vorbis, and per-track stems with or without strip processing.
 - Mix capture: record the Main track (11/12) while playing back.
-- Setup check: a pulse test per track that spots silent tracks or the wrong USB audio mode, plus automatic latency compensation.
-- Record safety: disk-space and time-remaining meters, clip indicators and a record-safe lock per track.
-- Export: stereo mix, and per-track stems with or without strip processing.
-- Channel Strip switch off = bypass all, for A/B comparison.
 
 **Later (v1.x)**
 
@@ -100,7 +95,7 @@ The tracks follow the mixer's own channel format (Model 12 shown; the other mode
 
 **Not planned (to protect the limits)**
 
-Plugin hosting, automation, pitch or time-stretch, MIDI tracks, a full mixer view with faders, click or count-in (the mixer handles those), and support for other TASCAM models.
+Plugin hosting, automation, pitch or time-stretch, MIDI tracks, a full mixer view with faders, click or count-in (the mixer handles those), and support for mixers other than the TASCAM Model 12, 16 and 24.
 
 ## Design principles
 
@@ -116,16 +111,14 @@ Aravel keeps its limits on purpose, to keep the creative process going:
 
 Playback signal order, per track:
 
-`Tape Saturation -> Gain -> Gate/Expander -> Compressor -> EQ -> Soft Clip Limiter`
+`Tape Saturation -> Gain -> Gate/Expander -> Compressor -> EQ -> Limiter`
 
-- The first five modules can each be enabled or disabled. The strip also has one "Channel Strip" switch (off = bypass all).
+- Every module has its own on/off switch. In a new track Tape Saturation, Gain and the EQ (flat) are on; Gate/Expander, Compressor and Limiter are off. The strip also has one "Channel Strip" switch (off = bypass all).
 - **Presets:** below the Channel Strip switch the panel shows the preset of the selected track ("Preset: None" until one is loaded or saved; it is not stored in the song). The **Presets** button to the right of the CHANNEL STRIP heading (and File > Channel Strip Presets) saves the settings of the shown track's strip as a preset, loads a saved preset into it, deletes a preset, or opens the presets folder. Presets are text files named `<Name>.preset` in `Documents/Aravel/Presets/` (JSON inside), so they can be copied to another computer. Saving under an existing name asks before it replaces the old preset. A preset file that is damaged, was not made by Aravel or comes from a newer version of Aravel is refused with an explanation and changes nothing. The Channel Strip on/off switch is not part of a preset: loading keeps it as it is. Loading a preset cannot be undone with Undo, so save the current settings first if you want to keep them.
 - **Song Templates** (File > Song Templates): save the channel strip settings and the names of all tracks of the song as a template, load one into a song, delete one, or open the folder. Templates are text files named `<Name>.template` in `Documents/Aravel/Templates/` (JSON inside). A template is for one mixer model and can only be loaded into a song of the same model. Loading replaces the names and strip settings of all tracks (it asks first, and cannot be undone with Undo); clips, recordings, tempo and the Rec / Mute / Solo state are not touched, and neither is each track's Channel Strip on/off switch. Replacing an existing template, and damaged, foreign or newer-format files, are warned about like presets.
 - The strip processes **mono** on tracks 1 to 6 and **stereo** on tracks 7/8 and 9/10. A stereo track has one stereo-linked strip: the gate and compressor share one detector and one gain reduction, so the stereo image does not shift.
-- The **Soft Clip Limiter** is the last module. It is always on, has no bypass of its own (only the "Channel Strip" switch bypasses it), and its ceiling is fixed at -1 dBFS. A **Clip** LED lights when the signal reaches the ceiling and goes out 2 seconds after the last time it did.
+- The **Limiter** is the last module: a brickwall limiter (hard knee, instant attack, 60 ms release) with a ceiling of -6, -3 or -1 dBFS (default -3). A **Clip** LED lights when the signal reaches the ceiling and goes out 2 seconds after the last time it did.
 - Recording is always dry and untouched. Processing applies on playback only.
-
-Only Clip Gain is implemented so far; But has no component exposed to the user. The rest is milestone 5.
 
 ## Transport and sync
 
@@ -135,15 +128,16 @@ Only Clip Gain is implemented so far; But has no component exposed to the user. 
 
 ## BPM and time signature
 
-BPM and time signature are project settings, edited by double-clicking them in the footer (not built yet). They drive the bar ruler and the snap grid, so clips can be lined up in sync.
+BPM and time signature are project settings, edited by double-clicking them in the footer. They drive the bar ruler and the snap grid, so clips can be lined up in sync.
 
 ## Interface
 
-- **Header:** Snap on/off button (`N`), Snap grid drop-down, Split, Merge, Delete, Undo and Redo picture buttons (each with a tooltip; pictures in `Resources/assets/`), and the device label.
-- **Left panel:** the channel strip for the selected track. The panel is resizable within a minimum and maximum width. (A placeholder today.)
+- **Menu bar:** File (projects, song templates, channel strip presets, Export Main Mix, Clean Unused Files, Autosave, Settings, Quit), Edit and Options (Punch, Loop).
+- **Header:** picture buttons with tooltips (pictures in `Resources/assets/`): Undo and Redo, Punch and Loop, Snap on/off (`N`) with the Snap grid drop-down, Copy, Paste, Duplicate, Delete, Split and Merge, and Zoom in / out / fit; then the device label.
+- **Left panel:** the channel strip for the selected track. The panel is resizable within a minimum and maximum width. The picture button at the left end of the footer (tooltip "Show / Hide Channel Strip"; pictures PanelOn when the panel is shown, PanelOff when it is hidden) hides the panel and its splitter, and the track panel and the timeline expand to the left edge; press it again to bring the panel back. The choice is remembered between runs.
 - **Track area:** ruler, track headers (name, level meter, REC / MUTE / SOLO and Takes) and audio clips. The area scrolls vertically, and a scroll bar at the bottom scrolls the timeline horizontally.
-- **Track height:** each track can expand to 2x its minimum height with the height button at the right of the track name (picture TrackExpand when normal, TrackNormal when expanded).
-- **Footer:** transport buttons (rewind, fast-rewind, fast-forward, stop, play, record), time (HH:MM:SS.mmm), bars/beats, BPM, time signature and an info line.
+- **Track height:** each track can expand to 2x its minimum height with the height button at the right of the track name (picture TrackExpand when normal, TrackNormal when expanded). On the Main track the expanded height also shows the **USB Output** drop-down (None, USB 1/2, ...), the same choice as Settings > Device & audio: changing it in one place changes the other.
+- **Footer:** the **Show / Hide Channel Strip** picture button (see Left panel), the **All Channel Strips** switch, the transport buttons (rewind, fast-rewind, fast-forward, stop, play, record), time (HH:MM:SS.mmm), bars/beats, BPM, time signature, disk space left, and an info line.
 
 ### Mouse and keyboard
 
@@ -153,7 +147,7 @@ BPM and time signature are project settings, edited by double-clicking them in t
 | Fast-rewind / fast-forward | Hold `<<` / `>>` (2x speed, silent) |
 | Play / pause | `Space` (also ends a recording) |
 | Select a clip | Click it |
-| Move a clip | Drag it (horizontal only, snaps to the grid) |
+| Move a clip | Drag it sideways (snaps to the grid); drag it onto another track to move it there, hold `Ctrl` to copy it (the copy makes a new take on that track); a mono/stereo mismatch asks first |
 | Trim a clip | Drag its left or right edge |
 | Comp from a take | Drag across a take lane (shown by the **Takes** button); double-click, or the **Use Take** button, for the whole take |
 | Move a song marker | Drag its flag on the ruler (right-click clears it) |
@@ -168,14 +162,15 @@ BPM and time signature are project settings, edited by double-clicking them in t
 
 ## Export Main Mix
 
-File > Export Main Mix... writes the Main track (the clips that play on it, after Main's channel strip) as a stereo WAV file.
+File > Export Main Mix... writes the Main track (the clips that play on it, after Main's channel strip) as a stereo WAV, MP3, FLAC or Ogg Vorbis file.
 
 - **Checks first:** the Main track must have at least one clip on its main lane whose audio file exists; otherwise a message says what is missing (for example "Use Take" when there are takes but no clip on the lane). Clips whose file is missing are listed as a warning and come out silent.
 - **Range:** from the song START flag (always present, 0:00 until moved) to the song END flag. Without an END flag the export ends where the last Main clip ends; the window warns about that and you can still export.
 - **Channel Strip:** the window says whether Main's Channel Strip is ENABLED (and which modules run) or DISABLED (the switch is off: the mix is exported unprocessed).
-- **Options:** folder and file name (`<song> - Main Mix.wav` is suggested; an existing file asks before it is replaced), Offline (as fast as possible, silent) or Real time (paced to the clock; Main plays through its USB output while it renders, the other tracks are silenced meanwhile and restored afterwards; silent when no Main output is chosen in Settings) render, sample rate 44.1 or 48 kHz (converted with a Kaiser-windowed sinc resampler when it differs from the song's rate), bit depth 16 or 24 (16-bit with TPDF dither, switchable). The options are remembered.
+- **Format tabs:** WAV, MP3, FLAC and Ogg Vorbis; each tab has its own sample rate (44.1 or 48 kHz, converted with a Kaiser-windowed sinc resampler when it differs from the song's rate) and settings, and the last tab and every tab's settings are remembered. **WAV:** bit depth 16 or 24 (16-bit with TPDF dither, switchable). **MP3** (encoded with LAME): CBR 96 to 320 kbps (default 320) or VBR V0 (best) to V9 (default V2), joint stereo (default) or plain stereo; the file gets the Xing / Info header so players play it gapless; no ID3 tags yet. MP3 encoding can add about 1 dB at the peaks when the file is decoded, so the result page warns when the peak is above -1 dBFS. **FLAC** (lossless, libFLAC): bit depth 16 or 24 (16-bit with the same dither option as WAV, and the same rounding as the WAV, so the decoded FLAC equals the WAV sample for sample) and a compression level 1 (fastest) to 8 (smallest file, default 5), which changes only the size and the time. **Ogg Vorbis** (libvorbis, variable bitrate): quality 0 (about 64 kbps) to 10 (about 500 kbps), default 6 (about 192 kbps). Like MP3, Ogg Vorbis can add about 1 dB at the peaks, and the result page warns when the peak is above -1 dBFS. No tags (title, artist) are written yet.
+- **Options:** folder and file name (`<song> - Main Mix.wav` is suggested, the extension follows the tab; an existing file asks before it is replaced), Offline (as fast as possible, silent) or Real time (paced to the clock; Main plays through its USB output while it renders, the other tracks are silenced meanwhile and restored afterwards; silent when no Main output is chosen in Settings) render. The options are remembered.
 - The file is written under a temporary name and only replaces the target when it is complete; Stop cancels without leaving a file. When it is done the window shows length, peak level and any clipping.
-- Not yet: MP3, FLAC and Ogg Vorbis (see HANDOVER.md for the licensing research).
+- Not yet: tags (ID3 for MP3, Vorbis comments for Ogg, FLAC metadata) and per-track stems.
 
 ## Input monitoring
 
@@ -208,7 +203,7 @@ Everything the app stores for you lives in `Documents/Aravel/`:
 
 ```
 Documents/Aravel/
-  Song/<Name>/<Name>.json     one folder per song (below)
+  Song/<Name>/<Name>.aravel   one folder per song (below)
   Presets/<Name>.preset       channel strip presets (JSON text; the folder is created by the first save)
   Templates/<Name>.template   song templates: strip settings and names of all tracks (JSON text; created by the first save)
 ```
@@ -219,17 +214,17 @@ A song (project) is a folder of WAV files (mono and stereo) plus a JSON edit lis
 Let It Be/
   Let It Be.aravel         (versioned: "formatVersion": 1)
   Let It Be.aravel.bak     (the version before the last save)
-  Let It Be.autosave.json  (only while there are unsaved, autosaved changes)
+  Let It Be.autosave.aravel (only while there are unsaved, autosaved changes)
   audio/
     take-<date>-<time>/    one folder per recording pass
     merge-<date>-<time>/   Merge Clips results
 ```
 
-Clip files inside the project folder are stored relative to it, so the folder can be moved or copied as a whole; files elsewhere keep their full path. Editing is non-destructive and supports undo/redo (the history is not saved). Deleting a clip never deletes its WAV file; a "Clean Unused Files" menu option will remove the files nothing uses. A song file from a newer version of the app is refused with a message, and invalid values in a hand-edited file are replaced by safe defaults. Inside `take-...` the files are named `track-01.wav` to `track-06.wav`, `track-07-08.wav`, `track-09-10.wav` and `main-11-12.wav` (Model 16: `track-01.wav` ... `track-08.wav`, `track-09-10.wav` ... `track-13-14.wav`, `main-15-16.wav`; Model 24: `track-01.wav` ... `track-12.wav`, `track-13-14.wav` ... `track-21-22.wav`, `main-23-24.wav`). The song file stores `"model": "model12" | "model16" | "model24"`.
+Clip files inside the project folder are stored relative to it, so the folder can be moved or copied as a whole; files elsewhere keep their full path. Editing is non-destructive and supports undo/redo (the history is not saved). Deleting a clip never deletes its WAV file; **File > Clean Unused Files** removes the files nothing uses. A song file from a newer version of the app is refused with a message, and invalid values in a hand-edited file are replaced by safe defaults. Inside `take-...` the files are named `track-01.wav` to `track-06.wav`, `track-07-08.wav`, `track-09-10.wav` and `main-11-12.wav` (Model 16: `track-01.wav` ... `track-08.wav`, `track-09-10.wav` ... `track-13-14.wav`, `main-15-16.wav`; Model 24: `track-01.wav` ... `track-12.wav`, `track-13-14.wav` ... `track-21-22.wav`, `main-23-24.wav`). The song file stores `"model": "model12" | "model16" | "model24"`.
 
 **Coming from an earlier name (TapeStudio9 or Aravel-12):** on the first start the app copies the old `settings.xml` (device, Main output, latency, pre-roll ...) from the settings folder of the earlier name (the newest one found) to the `Aravel` one. Nothing that already exists under the new name is overwritten, and the old settings folder is left in place (delete it when you like). Songs are not moved: all projects so far were test projects (the last-song path in the old settings is dropped).
 
-## Planned stack
+## Stack
 
 - C++ with [JUCE](https://juce.com/) and CMake
 - Modules: `engine`, `dsp`, `transport`, `project`, `ui`
@@ -237,22 +232,11 @@ Clip files inside the project folder are stored relative to it, so the folder ca
 
 ## Roadmap
 
-1. **Audio engine:** capture and playback (done). The rest of it moved to 1b.
-1b. **Setup check, latency and device setup:** audio device selection, USB channel check, pulse test per track, latency compensation (through Main 11/12) (done in 0.0.14); record safety (disk and time-remaining meter, input meters with clip indicators, record-safe lock) done in 0.0.15.
-2. **Internal transport:** (done) on-screen transport, ruler click, fast-rewind/forward, Space.
-3. **Timeline and clips:** lanes, scroll, snap grid, move, trim, split, delete, undo/redo (done). Copy, paste, duplicate, fades and crossfades, horizontal zoom and BPM editing (done), horizontal zoom, BPM editing.
-3b. **Track layout:** the Model 12's real channel format (6 mono, 2 stereo pairs, Main). 0.0.11: data model, stereo capture, old multi-model code removed (done). 0.0.12: stereo playback and waveform drawing (done).
-4. **Takes and comping:** take stacks and comp lane, Use/Delete Take buttons, Merge Clips and song markers (done in 0.0.16 and 0.0.17); punch in/out with pre-roll (done in 0.0.18). Loop recording of the punch region is in since 0.1.12.
-5b. **Input monitoring:** done in 0.0.31 (see "Input monitoring"). The first idea, a Monitor (M) button on every track, was replaced by automatic routing and one global on/off setting.
-5. **Channel strip DSP:** the six modules (including the Soft Clip Limiter), mono and stereo, bypass all.
-6. **MIDI transport spike:** done by hand (see "Transport and sync"): only MTC, SPP and Clock arrive in the normal mode, and only with a song loaded on the unit.
-7. **Model 12 sync follower:** dropped for now (see "Transport and sync"). The code has an unused placeholder only.
-8a. **Rename to Aravel:** done in 0.0.25 (product name "Aravel" by Studio9, tagline at the top; the settings of the earlier names are carried over).
-8b. **Model selection (planned; layouts in "Supported device"):** at the first start the app asks the user to choose the model (12, 16 or 24) or to open an existing project; File > New Project asks for the model too. The project is created with that model's mono and stereo tracks, the model is stored in `project.json` and is fixed for the life of the project; the track layout, the capture and playback mapping and the setup check become data-driven per model. With an audio interface that has fewer USB inputs and outputs than the model, the app uses the first tracks that fit and disables the rest (see "Supported device"). Needs the Model 16/24 USB channel layouts.
-8. **Projects and export:** project folder with New/Open/Save/Save As, dirty mark and quit confirmation (done in 0.0.21); autosave (done in 0.0.22); Clean Unused Files (done in 0.0.24); still to do: stereo mix and stem export.
-9. **Main track (11/12):** mix capture during playback and the mix export.
-10. **Release prep:** CI builds, user guide, beta.
-11. **v1.x:** (strip presets are in since 0.1.9) markers, take tools, repeat clip, notes, drag-and-drop import.
+**Done:** audio engine (capture and playback), setup check and latency compensation, record safety, internal transport, timeline and clip editing, takes and comping, punch in/out and loop, input monitoring, the channel strip (Tape Saturation, Gain, Gate/Expander, Compressor, 5 Band EQ, Limiter), channel strip presets and song templates, projects with autosave and Clean Unused Files, Model 12 / 16 / 24 support, CI for Linux, Windows and macOS, and Export Main Mix (WAV, MP3, FLAC, Ogg Vorbis).
+
+**Next:** tags for the exported files, per-track stems, Main track mix capture while playing back, user guide update, beta release.
+
+**v1.x:** markers with names, take tools, repeat clip, project notes, drag-and-drop import (see Features > Later).
 
 ## Building
 
@@ -261,10 +245,20 @@ Requirements: CMake 3.22 or newer and a C++17 compiler.
 JUCE is taken from a local copy when one exists: `~/JUCE` on Linux and macOS, `C:/JUCE` on Windows. Use `-DTS9_JUCE_DIR=<path>` for another location. If no local copy is found, CMake downloads the JUCE tag set by `TS9_JUCE_TAG` (this is what CI uses); turn that off with `-DTS9_FETCH_JUCE=OFF`.
 
 ```
-cmake -B build -DCMAKE_BUILD_TYPE=Release
+cmake -B build -DCMAKE_BUILD_TYPE=Release -DTS9_BUILD_TESTS=ON
 cmake --build build --config Release --parallel
 ctest --test-dir build -C Release --output-on-failure
 ```
+
+The unit tests are only built with `-DTS9_BUILD_TESTS=ON` (off by default; CI turns them on).
+
+**LAME (MP3 encoder):** the build needs the LAME source. By default CMake downloads LAME 3.100 from SourceForge when it configures (the download is checked against its SHA-256), builds only its encoder as a static library (`ts9_lame`, see `cmake/Lame.cmake`) and links it into the program. To build without a download, point CMake to an unpacked LAME source folder (the one that contains `libmp3lame/` and `include/lame.h`):
+
+```
+cmake -B build -DTS9_LAME_DIR=$HOME/lame-3.100
+```
+
+Other options: `-DTS9_LAME_VERSION=<version>` (with `-DTS9_LAME_SHA256=<hash>`, or leave the hash empty to skip the check) and `-DTS9_LAME_URL=<url>` for a mirror.
 
 Linux also needs the JUCE development packages:
 
@@ -274,7 +268,7 @@ sudo apt-get install libasound2-dev libjack-jackd2-dev libfreetype-dev libfontco
   libxrender-dev libgl1-mesa-dev
 ```
 
-Options: `-DTS9_BUILD_APP=OFF` builds only the tests, `-DTS9_BUILD_TESTS=OFF` skips them.
+Options: `-DTS9_BUILD_APP=OFF` builds only the tests, `-DTS9_BUILD_TESTS=ON` builds them.
 
 The version number comes from `project(Aravel VERSION ...)` in `CMakeLists.txt`; the release stage ("Beta") comes from `TS9_VERSION_LABEL`. Both are shown in the window title.
 
@@ -302,13 +296,17 @@ Hardened-runtime entitlements are in `packaging/macos/Entitlements.plist` (audio
 ## Project layout
 
 ```
-src/engine/     device profile, audio engine, capture (record) engine, playback engine, WAV writer, setup check, app settings, app paths (names, folders, migration)
-src/transport/  Transport interface, internal transport, Model 12 sync placeholder (unused: sync is dropped for now)
-src/project/    project and tracks, song folder (`<Name>/<Name>.aravel`), clips, clip editing, clip fades and crossfades, undo history, BPM / time signature / snap maths, waveform peaks
-src/dsp/        channel strip (only Clip Gain is implemented so far)
-src/ui/         main window, channel strip panel, track area, track rows, waveform cache, splitter
+src/engine/     device profile, audio engine, capture (record) engine, playback engine, WAV writer, setup check, record safety, app settings, app paths (names, folders, migration), mixdown export (WAV, MP3) and the LAME wrapper (Mp3Encoder)
+src/transport/  Transport interface, internal transport, Model 12 sync placeholder (unused: sync is dropped)
+src/project/    project and tracks, song folder (`<Name>/<Name>.aravel`), clips, clip editing, fades and crossfades, undo history, takes, tempo and snap maths, waveform peaks, channel strip presets, song templates
+src/dsp/        channel strip and its modules (Tape Saturation, Gain, Gate/Expander, Compressor, 5 Band EQ, Limiter)
+src/ui/         main window, channel strip panel, track area, track rows, settings, setup check, export window, waveform cache, toolbar and transport buttons
 tests/          unit tests (juce::UnitTest)
-docs/           startup plan
+cmake/          LAME build (Lame.cmake) and licence collection (Licenses.cmake)
+third_party/    Steinberg ASIO SDK (Windows)
+packaging/      macOS entitlements
+Resources/      pictures (assets/) and icons
+docs/           Quick Start Guide (PDF), startup plan, icon notes
 ```
 
 ## License
@@ -321,8 +319,12 @@ Copyright (C) 2026 Studio9.
 
 | Component | Used under | Where |
 | --- | --- | --- |
-| [JUCE](https://juce.com/) 8 | GNU Affero General Public License v3 (the open-source option of JUCE) | downloaded at build time |
+| [JUCE](https://juce.com/) 9 (9.0.7) | the JUCE modules are dual-licensed: GNU Affero General Public License v3, or the commercial JUCE 9 licence. Aravel uses the **AGPLv3** option. JUCE's own list of the third-party code inside it is in `licenses/JUCE-JUCE.spdx.json` | local copy or downloaded at build time |
+| [LAME](https://lame.sourceforge.io/) 3.100 (MP3 encoder) | GNU Library (Lesser) General Public License v2 or later (the text in `licenses/LAME-COPYING.txt` is the Library GPL, version 2), combined with GPLv3, statically linked | downloaded at build time, or `-DTS9_LAME_DIR=<folder>` |
+| libFLAC, libogg, libvorbis (inside JUCE) | BSD-style licences (Xiph.Org Foundation) | compiled into the program with JUCE |
 | Steinberg ASIO SDK 2.3 (Windows builds) | GNU General Public License v3 (the open-source option of the dual licence) | `third_party/ASIOSDK/`, with its own `LICENSE.txt` |
+
+The licence texts of all of these are collected in `build/licenses/` at configure time and shipped in the `licenses/` folder of every download, together with [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
 
 GPLv3 and AGPLv3 code may be combined. A program that contains JUCE is therefore also covered by the AGPLv3 terms for the JUCE parts; as the complete source code is public, both are met. If you distribute a build of Aravel, you must also make its source code available under the same terms.
 

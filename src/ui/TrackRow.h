@@ -81,6 +81,7 @@ public:
 
     std::function<void (int)> onSelected;
     std::function<void()> onHeightChanged;
+    std::function<void (int choice)> onMainOutputChosen;   // Main track: the USB Output drop-down (0 = none, n = n-th stereo pair)
     std::function<void (int track, int clip)> onClipSelected;   // clip == -1: no clip
     ClipsChangedCallback onClipsChanged;                          // a clip was moved, trimmed, comped ...
     TakesChangedCallback onTakesChanged;                          // a take was deleted
@@ -168,6 +169,8 @@ private:
     juce::int64 dragNewStart = 0;         // where a locked clip's copy would start (a locked clip itself never moves)
 
     juce::Label nameLabel;
+    juce::Label outputLabel;        // Main track, expanded height only: "USB Output" and its drop-down (the same choice as in Settings)
+    juce::ComboBox outputBox;
     juce::TextButton recButton { "R" }, muteButton { "M" }, soloButton { "S" };
     // Takes (picture + "N/16") and the track height button (TrackExpand when normal, TrackNormal when expanded).
     TakesButton takesButton { "Show / hide the takes", BinaryData::Takes_png, BinaryData::Takes_pngSize };

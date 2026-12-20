@@ -82,6 +82,7 @@ public:
 
     void refresh()
     {
+        mainOutBox.setSelectedId (settings.getMainOutput (model) + 1, juce::dontSendNotification);   // also changed in the Main track panel
         const auto info = engine.getDeviceInfo();
 
         if (! info.open)

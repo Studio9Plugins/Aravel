@@ -195,6 +195,11 @@ private:
                                    BinaryData::Play_Active_png, BinaryData::Play_Active_pngSize },
                     recordButton { "Record (R)", BinaryData::Record_Idle_png, BinaryData::Record_Idle_pngSize,
                                    BinaryData::Record_Active_png, BinaryData::Record_Active_pngSize };
+    // Footer button, left of All Channel Strips: shows / hides the Channel Strip panel (the track panel and the timeline
+    // take its place). On = panel shown (PanelOn picture), off = hidden (PanelOff picture). Remembered in the app settings.
+    ToolbarButton stripPanelToggle { "Show / Hide Channel Strip", BinaryData::PanelOn_png, BinaryData::PanelOn_pngSize,
+                                     BinaryData::PanelOff_png, BinaryData::PanelOff_pngSize };
+    bool stripPanelVisible = true;
     ToggleSwitch allStripsButton { "All Channel Strips" };   // on (default): every track's strip works as set; off: all strips bypassed
     bool allStripsOn = true;                                 // not saved with the song: always on at start
     juce::TooltipWindow tooltipWindow { nullptr, 700 };   // the buttons have no text, so they have tooltips
@@ -214,6 +219,7 @@ private:
     juce::uint32 lastTickMs = 0;
 
     int stripWidth = 264;
+    void setStripPanelVisible (bool shouldBeVisible);
     // A punch in/out recording in progress: the marks, and where the playhead returns to afterwards (the pre-roll position).
     struct PunchSession { bool active = false; juce::int64 in = 0, out = 0, returnPosition = 0; };
     PunchSession punchSession;

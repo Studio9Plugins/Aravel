@@ -10,8 +10,8 @@ namespace ts9
 /** The content of the File > Export Main Mix window.
 
     Three pages in one window: the options (what is exported, whether Main's Channel Strip is on, warnings about the
-    song flags, folder and file name, offline or real-time render, sample rate and bit depth), the progress of the
-    render, and the result. The render itself is a mixdown::Job on its own thread; this component only polls it. */
+    song flags, folder and file name, offline or real-time render, and one tab per file format: WAV, MP3, FLAC and
+    Ogg Vorbis, each with its own sample rate and settings), the progress of the render, and the result. The render itself is a mixdown::Job on its own thread; this component only polls it. */
 class ExportMainMixComponent : public juce::Component, private juce::Timer
 {
 public:
@@ -52,9 +52,19 @@ private:
     void showProblem (const juce::String& message);
     void updateSummary();
 
+    // The format tabs
+    void formatChosen (mixdown::Format);
+    void storeFormatValues (mixdown::Format);      // the widgets into the settings (not yet on disk)
+    void loadFormatValues (mixdown::Format);       // the settings into the widgets
+    void fillMp3ValueBox (bool vbr, int selectedValue);
+    void updateFormatWidgets();                    // shows the widgets of the current tab only
+    int defaultSampleRate() const;
+
     int selectedSampleRate() const;
     int selectedBitDepth() const;
     bool realtimeSelected() const;
+    mixdown::Mp3Options selectedMp3() const;
+    mixdown::Options currentOptions() const;       // format, rate and the tab's settings (no file, no range)
     juce::int64 estimatedBytes() const;
 
     Setup setup;
@@ -65,11 +75,19 @@ private:
     juce::Label infoTrack, infoRange, infoStrip, infoWarnings;
 
     // Options page
-    juce::Label folderLabel, nameLabel, formatLabel, formatValue, rateLabel, bitsLabel, modeLabel, extensionLabel;
+    juce::Label folderLabel, nameLabel, formatLabel, rateLabel, bitsLabel, modeLabel, extensionLabel;
     juce::TextEditor folderEditor, nameEditor;
     juce::TextButton chooseButton { "Choose..." };
     juce::ComboBox rateBox, bitsBox, modeBox;
     juce::ToggleButton ditherToggle { "Dither (16-bit)" };
+
+    // The format tabs (a row of connected buttons; one is on) and the settings that only the MP3 tab has
+    mixdown::Format currentFormat = mixdown::Format::wav;
+    juce::TextButton formatButtons[mixdown::numFormats];
+    juce::Label mp3ModeLabel, mp3ValueLabel, mp3StereoLabel;
+    juce::ComboBox mp3ModeBox, mp3ValueBox, mp3StereoBox;
+    juce::Label flacLevelLabel, oggQualityLabel;   // FLAC tab: compression level; Ogg Vorbis tab: quality
+    juce::ComboBox flacLevelBox, oggQualityBox;
     juce::Label modeNote, summaryLabel, problemLabel;
     juce::TextButton exportButton { "Export" }, cancelButton { "Cancel" };
 

@@ -75,6 +75,42 @@ public:
     bool getExportDither() const;                  // dither when exporting 16 bits, default true
     void setExportDither (bool);
 
+    /** The footer button that shows / hides the Channel Strip panel (default: shown). */
+    bool getStripPanelVisible() const;
+    void setStripPanelVisible (bool);
+
+    /** The Export window's tabs: the format used last (0 WAV, 1 MP3, 2 FLAC, 3 Ogg Vorbis; default 0), and the MP3 tab's
+        own settings. The WAV tab's sample rate, bit depth and dither are the functions above. */
+    int getExportFormat() const;
+    void setExportFormat (int);
+    int getExportMp3SampleRate() const;            // 0 (not chosen), 44100 or 48000
+    void setExportMp3SampleRate (int);
+    bool getExportMp3Vbr() const;                  // default false: constant bitrate
+    void setExportMp3Vbr (bool);
+    int getExportMp3Bitrate() const;               // CBR, default 320
+    void setExportMp3Bitrate (int);
+    int getExportMp3VbrQuality() const;            // VBR 0 (best) to 9, default 2
+    void setExportMp3VbrQuality (int);
+    bool getExportMp3JointStereo() const;          // default true
+    void setExportMp3JointStereo (bool);
+
+    /** The FLAC tab: sample rate (0 = not chosen yet), bit depth 16 or 24 (default 24), dither for 16 bits (default true),
+        compression level 1 to 8 (default 5). */
+    int getExportFlacSampleRate() const;
+    void setExportFlacSampleRate (int);
+    int getExportFlacBitDepth() const;
+    void setExportFlacBitDepth (int);
+    bool getExportFlacDither() const;
+    void setExportFlacDither (bool);
+    int getExportFlacLevel() const;
+    void setExportFlacLevel (int);
+
+    /** The Ogg Vorbis tab: sample rate (0 = not chosen yet) and quality 0 to 10 (default 6). */
+    int getExportOggSampleRate() const;
+    void setExportOggSampleRate (int);
+    int getExportOggQuality() const;
+    void setExportOggQuality (int);
+
     void save();
 
     static constexpr double maxLatencyMs = 500.0;
